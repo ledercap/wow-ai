@@ -1,0 +1,8 @@
+<Bindings>
+	<Binding name="WOWAI_TOGGLE" category="WoW AI">
+		WoWAI_ToggleBinding()
+	</Binding>
+	<Binding name="WOWAI_FOCUS" category="WoW AI" runOnUp="true">
+		if keystate == "up" then WoWAI_FocusBinding() end
+	</Binding>
+</Bindings>

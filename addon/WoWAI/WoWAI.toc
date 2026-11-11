@@ -5,6 +5,10 @@
 ## Version: 0.5.0
 ## SavedVariables: WoWAIDB, WoWAIMapDB
 ## OptionalDeps: WoWAI_Nodes
+## Category: Chat
+## Group: WoWAI
+## IconTexture: Interface\Icons\INV_Misc_PunchCards_Blue
+## AddonCompartmentFunc: WoWAI_OnAddonCompartmentClick
 
 Codec.lua
 Inbox.lua

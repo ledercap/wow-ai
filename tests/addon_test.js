@@ -715,3 +715,93 @@ test('reload mode writes the outbox for the bridge instead of drawing the strip'
   assert.equal(Buffer.from(vm.evaluate('WoWAIDB.outbox.allow'), 'hex').toString('utf8'), 'WebSearch\x1fBash(git:*)');
   assert.equal(decodeStrip(vm), null);
 });
+
+// --- Hardening: the addon must never get in the game's way ---
+
+test('a message nobody picks up comes back to the input box; the UI is never reloaded behind the player', () => {
+  const vm = newVM();
+  login(vm);
+  connect(vm);
+  vm.run('WoWAI.Toggle(true)');
+  vm.run('STUB.onLoadAddOn = nil'); // the bridge is gone: slots come back empty
+  vm.run('WoWAI.Send("lost message")');
+  assert.ok(vm.num('WoWAIDB.chats[1].pendingId') >= 1);
+  for (let i = 0; i < 3; i++) vm.run('STUB.now = STUB.now + 41; STUB.Tick()');
+  assert.equal(vm.evaluate('WoWAIDB.chats[1].pendingId'), null, 'the chat stops waiting');
+  assert.equal(vm.evaluate('WoWAIInput.text'), 'lost message', 'the text is back in the box');
+  const h = 'WoWAIDB.chats[1].history';
+  assert.equal(vm.evaluate(`${h}[#${h}].role`), 'system');
+  assert.ok(vm.evaluate(`${h}[#${h}].text`).includes('did not pick that message up'));
+  assert.equal(vm.evaluate('WoWAIDB.outbox'), null, 'nothing is left for a later reload to send twice');
+  // No hidden key catcher waiting to reload the UI on the next keypress.
+  assert.equal(vm.evaluate('WoWAIKeyCatcher.shown'), 'false');
+  vm.run('STUB.now = STUB.now + 60; WoWAIKeyCatcher.scripts.OnKeyDown(WoWAIKeyCatcher, "W")');
+  assert.equal(vm.evaluate('STUB.reloaded'), 'false');
+});
+
+test('with the bridge gone, a waiting chat stops spending reply slots until the bridge is heard again', () => {
+  const vm = newVM();
+  // Mark a signal file as playable. The path travels as an argument, so it needs no Lua escaping.
+  const raise = (p) => vm.run('STUB.sounds[...] = true', 'Interface\\AddOns\\WoWAI\\' + p);
+  raise('ctl\\valid.wav'); // the sound channel passes its self-test
+  login(vm);
+  connect(vm);
+  vm.run('STUB.loads = 0; STUB.onLoadAddOn = function() STUB.loads = STUB.loads + 1 end');
+  vm.run('WoWAI.Send("long job")');
+  const id = vm.num('WoWAIDB.chats[1].pendingId');
+  const nnn = String(((id - 1) % 200) + 1).padStart(3, '0');
+  raise('ack\\' + nnn + '.wav'); // the bridge took the message, then died
+  for (let i = 0; i < 40; i++) vm.run('STUB.now = STUB.now + 10; STUB.Tick()');
+  const spent = vm.num('STUB.loads');
+  assert.ok(spent > 0 && spent < 20, 'the usual schedule ran while the bridge was merely quiet: ' + spent);
+  for (let i = 0; i < 60; i++) vm.run('STUB.now = STUB.now + 10; STUB.Tick()');
+  assert.equal(vm.num('STUB.loads'), spent, 'no slots spent on a bridge that is not there');
+  assert.equal(vm.evaluate('WoWAIDB.chats[1].pendingId'), String(id), 'still waiting for the reply');
+  assert.equal(vm.evaluate('STUB.reloaded'), 'false');
+  // The bridge comes back: its presence beat is heard and polling resumes.
+  raise('presence\\0001.wav');
+  for (let i = 0; i < 8; i++) vm.run('STUB.now = STUB.now + 10; STUB.Tick()');
+  assert.ok(vm.num('STUB.loads') > spent, 'polling resumed');
+});
+
+test('replies are shown with their markdown rendered, and nothing in them can act as a UI escape code', () => {
+  const vm = newVM();
+  login(vm);
+  const reply = ['# Title', '- **bold** and `code`', '```lua', 'print("a|b")', '```', 'see [docs](https://example.com/x) |cffff0000red|r'].join('\n');
+  vm.run('RICH = WoWAI.Rich(...)', reply);
+  const rich = vm.evaluate('RICH');
+  assert.ok(rich.includes('|cffffd100Title|r'), 'heading coloured: ' + rich);
+  assert.ok(rich.includes('|cffffffffbold|r') && rich.includes('|cff9fd6ffcode|r'));
+  assert.ok(!rich.includes('```'), 'code fences are not shown');
+  assert.ok(rich.includes('print("a||b")'), 'pipes inside code are escaped');
+  assert.ok(rich.includes('docs |cff7ec8ff(https://example.com/x)|r'));
+  assert.ok(rich.includes('||cffff0000red||r'), 'colour codes written by the agent are shown as text');
+});
+
+test('the window steps aside for combat and comes back after, unless the player closed it meanwhile', () => {
+  const vm = newVM();
+  login(vm);
+  vm.run('WoWAI.Toggle(true)');
+  vm.run('STUB.FireEvent("PLAYER_REGEN_DISABLED")');
+  assert.equal(vm.evaluate('WoWAIFrame.shown'), 'false');
+  assert.equal(vm.evaluate('WoWAIMini.shown'), 'true');
+  vm.run('STUB.FireEvent("PLAYER_REGEN_ENABLED")');
+  assert.equal(vm.evaluate('WoWAIFrame.shown'), 'true', 'back after combat');
+  vm.run('STUB.FireEvent("PLAYER_REGEN_DISABLED")');
+  vm.run('WoWAI.Toggle(false)'); // closed by hand during the fight
+  vm.run('STUB.FireEvent("PLAYER_REGEN_ENABLED")');
+  assert.equal(vm.evaluate('WoWAIFrame.shown'), 'false', 'stays closed');
+  vm.run('SlashCmdList.WOWAI("combat off")');
+  vm.run('WoWAI.Toggle(true)');
+  vm.run('STUB.FireEvent("PLAYER_REGEN_DISABLED")');
+  assert.equal(vm.evaluate('WoWAIFrame.shown'), 'true', 'left alone when the setting is off');
+});
+
+test('/r is left to the game unless asked for: Blizzard\'s chat box is not patched by default', () => {
+  const vm = newVM();
+  vm.run('ChatFrame1EditBox = CreateFrame("EditBox", "ChatFrame1EditBox"); ChatFrame1EditBox.ProcessChatType = function() return "blizzard" end; ORIG = ChatFrame1EditBox.ProcessChatType');
+  login(vm);
+  assert.equal(vm.evaluate('ChatFrame1EditBox.ProcessChatType == ORIG'), 'true');
+  vm.run('SlashCmdList.WOWAI("rkey on")');
+  assert.equal(vm.evaluate('ChatFrame1EditBox.ProcessChatType == ORIG'), 'false', 'opt-in installs the hook');
+});

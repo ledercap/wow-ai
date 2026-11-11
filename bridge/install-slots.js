@@ -19,21 +19,33 @@ if (!fs.existsSync(path.join(addons, 'WoWAI', 'WoWAI.toc'))) {
   process.exit(1);
 }
 
-let made = 0, kept = 0;
+let made = 0, kept = 0, updated = 0;
 function ensure(file, content) {
   if (fs.existsSync(file)) { kept++; return; }
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, content);
   made++;
 }
+// For files this script owns outright (the slot .toc): bring an older one up to date.
+function sync(file, content) {
+  if (!fs.existsSync(file)) return ensure(file, content);
+  if (fs.readFileSync(file, 'utf8') === content) { kept++; return; }
+  fs.writeFileSync(file, content);
+  updated++;
+}
 
 for (let i = 1; i <= N; i++) {
   const name = 'WoWAI_S' + String(i).padStart(3, '0');
   const dir = path.join(addons, name);
-  ensure(path.join(dir, name + '.toc'), [
+  // Group puts all the slots under the one "WoW AI" row of the addon list
+  // (collapsed by default) instead of 200 rows of their own; the grey title
+  // marks them as plumbing where a client shows them anyway.
+  sync(path.join(dir, name + '.toc'), [
     '## Interface: ' + iface,
-    '## Title: WoW AI slot ' + String(i).padStart(3, '0'),
-    '## Notes: Reply slot for WoW AI. Load-on-demand; leave it enabled.',
+    '## Title: |cff808080WoW AI reply slot ' + String(i).padStart(3, '0') + '|r',
+    '## Notes: Mailbox for one reply from the WoW AI bridge (the game can only read a file once per session, so each reply needs a fresh one). Load-on-demand: costs nothing until used. Leave it enabled.',
+    '## Group: WoWAI',
+    '## Category: Chat',
     '## LoadOnDemand: 1',
     '## Dependencies: WoWAI',
     '',
@@ -58,5 +70,5 @@ for (let k = 1; k <= PRESENCE; k++) {
 ensure(path.join(addons, 'WoWAI', 'ctl', 'empty.wav'), '');
 ensure(path.join(addons, 'WoWAI', 'ctl', 'valid.wav'), require('./protocol').SILENT_WAV);
 
-console.log(`slots: ${N}  files created: ${made}  already present: ${kept}`);
-if (made > 0) console.log('Now fully quit and relaunch WoW so it sees the new files.');
+console.log(`slots: ${N}  files created: ${made}  updated: ${updated}  already present: ${kept}`);
+if (made > 0 || updated > 0) console.log('Now fully quit and relaunch WoW so it sees the new files.');

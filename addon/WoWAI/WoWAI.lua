@@ -37,6 +37,7 @@ local POLL_TAIL = 60
 local TICK_SECONDS = 2
 local CONNECT_WAIT = 15 -- seconds the Connect button waits for the bridge before giving up
 local IDLE_POLL_SECONDS = 600 -- without the sound channel, spend one slot this often while idle to check the bridge
+local SLOTS_LOW = 15 -- say so once when this many reply slots are left in the session
 local RS, US = "\30", "\31" -- record / unit separators in the strip payload
 
 local db
@@ -212,6 +213,13 @@ local function InitDB()
 	s.cwd = s.cwd or DEFAULT_CWD
 	s.width = s.width or 780
 	s.height = s.height or 500
+	-- /r taking over the game's chat box replaces methods on Blizzard's edit box,
+	-- which taints it: slash commands typed there that do protected things
+	-- (/cast, /use, /target) can then be blocked. So it is opt-in (/wow-ai rkey on).
+	if s.replyHook == nil then s.replyHook = false end
+	if s.combatHide == nil then s.combatHide = true end -- collapse to the mini bar while in combat
+	if s.yield == nil then s.yield = true end -- collapse when an NPC panel opens underneath
+	if s.markdown == nil then s.markdown = true end -- render replies' markdown instead of showing it raw
 	db.lastSeq = db.lastSeq or 0
 	-- Chats deleted in game that the bridge hasn't confirmed forgetting yet.
 	db.forget = db.forget or {}
@@ -293,12 +301,16 @@ keyCatcher:SetScript("OnKeyDown", function(self, key)
 	end
 end)
 
--- Arm the keypress reload. In pixel mode this is only used once the slot pool
--- is exhausted (a reload frees every slot) or the slots are not installed.
+-- Arm the keypress reload. Reload mode only: that is the transport the player
+-- chose, and a reload per step is how it works. In pixel mode a problem (slot
+-- pool used up, slots disabled, bridge away) never reloads the UI by itself:
+-- a reload on some unrelated keypress closes whatever was open (an NPC's
+-- gossip, vendor or quest panel, the map). The status line says what is wrong
+-- and the Reload button is there for when the player wants it.
 function WoWAI.ArmAutoRefresh()
 	keyCatcher:Hide()
 	if not AnyPending() or not db.settings.autoRefresh then return end
-	if db.settings.mode == "pixel" and not (run.slotsExhausted or run.slotsMissing or run.pixelFailed) then return end
+	if db.settings.mode == "pixel" then return end
 	-- Propagation can't be changed in combat. Never show the catcher without it,
 	-- or it would eat every keypress. PLAYER_REGEN_ENABLED re-arms after combat.
 	if not keyCatcher.propagates then
@@ -772,7 +784,8 @@ local function TryLoadSlot(why)
 		return
 	end
 	WoWAI_SlotData = nil
-	local loaded, reason = C_AddOns.LoadAddOn(name)
+	local called, loaded, reason = pcall(C_AddOns.LoadAddOn, name)
+	if not called then loaded, reason = false, tostring(loaded) end
 	if not loaded then
 		run.slotError = reason
 		if reason == "MISSING" or reason == "DISABLED" then
@@ -783,6 +796,13 @@ local function TryLoadSlot(why)
 		return
 	end
 	run.polls = (run.polls or 0) + 1
+	run.slotsUsed = (run.slotsUsed or 0) + 1
+	if SLOT_COUNT - run.slotsUsed == SLOTS_LOW then
+		local active = ActiveChat()
+		if active then
+			AddHistory(active, "system", SLOTS_LOW .. " reply slots left this session. /wow-ai reload at a quiet moment frees all " .. SLOT_COUNT .. " (nothing is lost).")
+		end
+	end
 	ScheduleNextPoll()
 	local data = WoWAI_SlotData
 	if type(data) == "table" and type(data.now) == "number" then
@@ -863,11 +883,12 @@ local function Tick()
 				run.outbound[id] = nil
 				changed = true
 			else
-				-- Give up on pixels for this message; the reload path still has it.
+				-- Nobody read it: the bridge is not running (or can't see the game
+				-- window). Hand the message back instead of leaving the chat waiting.
 				run.outbound[id] = nil
 				run.pixelFailed = true
 				changed = true
-				WoWAI.ArmAutoRefresh()
+				WoWAI.FailSend(id, rec)
 			end
 		end
 	end
@@ -888,8 +909,53 @@ local function Tick()
 		end
 	end
 	if run.nextPollAt and now >= run.nextPollAt then
-		TryLoadSlot("schedule")
+		if WoWAI.BridgeAway() then
+			-- The bridge is gone: a slot read can only come back empty, and each one
+			-- is spent for the session. The presence beats say when it is back.
+			run.nextPollAt = now + POLL_TAIL
+			if not run.pollsPaused then
+				run.pollsPaused = true
+				WoWAI.UpdateStatus()
+			end
+		else
+			run.pollsPaused = nil
+			TryLoadSlot("schedule")
+		end
 	end
+end
+
+-- True when the presence beats work and say the bridge is not there: either it
+-- went quiet, or (after a reload with a message still pending) it has not been
+-- heard from at all after a few tries.
+function WoWAI.BridgeAway()
+	if not PresenceWorks() then return false end
+	local state = WoWAI.BridgeState()
+	return state == "down" or (state == "unknown" and (run.polls or 0) >= 3)
+end
+
+-- A message the bridge never picked up: take it back out of the transcript, put
+-- the text back in the input box (or the chat's draft) and stop waiting.
+function WoWAI.FailSend(id, rec)
+	local c = rec and FindChat(rec.chat)
+	if not c or c.pendingId ~= id then return end
+	for i = #c.history, 1, -1 do
+		if c.history[i].id == id and c.history[i].role == "user" then
+			table.remove(c.history, i)
+			break
+		end
+	end
+	c.pendingId, c.progress = nil, nil
+	if run.act then run.act[c.id] = nil end
+	if db.outbox and db.outbox.id == id then db.outbox = nil end
+	local text = rec.raw or rec.text or ""
+	if db.activeChat == c.id and ui.input and Trim(ui.input:GetText() or "") == "" then
+		ui.input:SetText(text)
+	elseif not c.draft or c.draft == "" then
+		c.draft = text
+	end
+	AddHistory(c, "system", "The bridge did not pick that message up (" .. STRIP_TRIES .. " tries). It is back in the input box. Check that the bridge is running (the light turns green), then send it again.")
+	if not AnyPending() then keyCatcher:Hide() end
+	WoWAI.Render()
 end
 
 -- Pull whatever bridge.js last wrote into Inbox.lua (the reload path).
@@ -1196,10 +1262,12 @@ function WoWAI.Send(text, allow)
 	if c.pendingId then
 		-- Typing while waiting: keep the draft, and check for the reply.
 		if text ~= "" then c.draft = text end
-		if db.settings.mode == "pixel" and not (run.slotsExhausted or run.slotsMissing) then
+		if db.settings.mode ~= "pixel" then
+			SafeReload()
+		elseif not (run.slotsExhausted or run.slotsMissing) then
 			TryLoadSlot("manual")
 		else
-			SafeReload()
+			WoWAI.UpdateStatus() -- says what is wrong; the Reload button is the way out
 		end
 		return
 	end
@@ -1216,6 +1284,7 @@ function WoWAI.Send(text, allow)
 	end
 	-- Shift-clicked links become [Name] plus their tooltip, which is what the agent can read.
 	local links
+	local raw = text
 	text, links = WoWAI.ExpandLinks(text)
 	local limit = Codec.MAX_PAYLOAD - 300
 	if #text > limit then
@@ -1267,9 +1336,11 @@ function WoWAI.Send(text, allow)
 	db.settings.shown = true
 
 	if db.settings.mode == "pixel" then
-		run.outbound[id] = { chat = c.id, cwd = c.cwd, flags = flags, name = c.name, text = text, ctx = ctx, sentAt = GetTime() }
+		run.outbound[id] = { chat = c.id, cwd = c.cwd, flags = flags, name = c.name, text = text, raw = raw, ctx = ctx, sentAt = GetTime() }
 		run.sentAt = GetTime()
 		run.polls = 0
+		run.pollsPaused = nil
+		run.stickBottom = true
 		StartActivity(c, id)
 		ScheduleNextPoll()
 		RefreshStrip()
@@ -1782,11 +1853,11 @@ function WoWAI.UpdateStatus()
 		local rec = run.outbound[id]
 		if mode == "pixel" then
 			if run.slotsMissing then
-				s = "Reply slots not installed (run install-slots.js, restart WoW). Using reload instead: Enter or Refresh"
+				s = "Reply slots are disabled or missing (" .. tostring(run.slotError or "?") .. "). Enable the WoW AI slot addons at character select; until then click Reload to fetch the reply"
 			elseif run.slotsExhausted then
-				s = "Slot pool used up this session - next keypress reloads to free it"
-			elseif run.pixelFailed then
-				s = "Bridge didn't see #" .. id .. " after " .. STRIP_TRIES .. " tries - next keypress switches to the reload path (or /wow-ai reload)"
+				s = "All " .. SLOT_COUNT .. " reply slots are used this session - click Reload (or /wow-ai reload) to free them and fetch the reply"
+			elseif run.pollsPaused then
+				s = "The bridge is not running - #" .. id .. " will be picked up when it is back (/wow-ai cancel to stop waiting)"
 			elseif c.progress or (run.act and run.act[c.id] and run.act[c.id].count > 0) then
 				s = ChatAgentName(c) .. " is working on #" .. id .. " - " .. ActivityLine(c)
 			elseif rec and not rec.acked then
@@ -1853,8 +1924,57 @@ function WoWAI.UpdateStatus()
 	end
 	ui.cwd:SetText("cwd: " .. cwdText .. "   agent: " .. agentText .. "   mode: " .. mode)
 	if ui.resend then ui.resend:SetShown(c and c.pendingId ~= nil and mode == "pixel") end
-	if ui.refresh then ui.refresh:SetShown(mode ~= "pixel" or run.slotsExhausted or run.slotsMissing or run.pixelFailed or false) end
+	if ui.refresh then ui.refresh:SetShown(mode ~= "pixel" or run.slotsExhausted or run.slotsMissing or false) end
 	WoWAI.UpdateMini()
+end
+
+-- Agents answer in markdown. FontStrings have no markup of their own, so the
+-- common parts are turned into colour: headings, bullets, **bold**, `code`,
+-- fenced code blocks, rules and [text](url) links. Everything else is left as
+-- written. Pipes are doubled first so nothing in a reply can be read as a UI
+-- escape sequence.
+local MD = {
+	heading = "|cffffd100", bold = "|cffffffff", code = "|cff9fd6ff",
+	block = "|cffa8c8a0", dim = "|cff808080", link = "|cff7ec8ff",
+}
+
+local function RichInline(line)
+	line = line:gsub("`([^`]+)`", MD.code .. "%1|r")
+	line = line:gsub("%*%*([^%*]+)%*%*", MD.bold .. "%1|r")
+	line = line:gsub("%[([^%]]+)%]%((https?://[^%)%s]+)%)", "%1 " .. MD.link .. "(%2)|r")
+	return line
+end
+
+function WoWAI.Rich(text)
+	local out, inBlock = {}, false
+	for line in (tostring(text or ""):gsub("\r", ""):gsub("|", "||") .. "\n"):gmatch("(.-)\n") do
+		if line:match("^%s*```") then
+			inBlock = not inBlock
+		elseif inBlock then
+			out[#out + 1] = MD.block .. "  " .. line .. "|r"
+		else
+			local heading = line:match("^%s*#+%s+(.+)$")
+			local indent, item = line:match("^(%s*)[%-%*%+]%s+(.+)$")
+			if heading then
+				out[#out + 1] = MD.heading .. heading:gsub("%*%*", ""):gsub("`", "") .. "|r"
+			elseif line:match("^%s*[%-%*_][%-%*_][%-%*_]+%s*$") then
+				out[#out + 1] = MD.dim .. "--------------------|r"
+			elseif item then
+				out[#out + 1] = indent .. "  " .. MD.heading .. "-|r " .. RichInline(item)
+			else
+				out[#out + 1] = RichInline(line)
+			end
+		end
+	end
+	return table.concat(out, "\n")
+end
+
+-- Transcript font size: nil = the game's chat font as it is.
+local function ApplyFont(fs)
+	local size = db and db.settings.fontSize
+	if not size or not fs or not fs.SetFont then return end
+	local path, _, flags = Try(ChatFontNormal and ChatFontNormal.GetFont, ChatFontNormal)
+	if type(path) == "string" then pcall(fs.SetFont, fs, path, size, flags or "") end
 end
 
 -- One message bubble: accent bar, colored label, timestamp, wrapped body.
@@ -1898,10 +2018,25 @@ end
 
 function WoWAI.Render()
 	local c = ActiveChat()
+	-- Nothing to lay out while the window is collapsed or hidden: the status
+	-- line, mini bar and chat list are cheap, the bubbles wait for the next show.
+	if ui.frame and not ui.frame:IsShown() then
+		run.renderPending = true
+		WoWAI.UpdateStatus()
+		WoWAI.RenderChatList()
+		return
+	end
+	run.renderPending = nil
 	if ui.content and c then
 		local width = ui.scroll:GetWidth()
 		if not width or width < 80 then width = 400 end
 		ui.content:SetWidth(width)
+		-- Stay at the bottom only if the reader is there (or just sent or switched
+		-- chats): scrolled up to read, the transcript holds still while the agent works.
+		local range = tonumber(ui.scroll:GetVerticalScrollRange()) or 0
+		local pos = tonumber(ui.scroll.GetVerticalScroll and ui.scroll:GetVerticalScroll()) or 0
+		local stick = run.stickBottom or run.shownChat ~= c.id or (range - pos) < 30
+		run.stickBottom, run.shownChat = nil, c.id
 		local y, n = 0, 0
 		local function Place(role, text, when, dim, denied, agent, macros)
 			n = n + 1
@@ -1914,7 +2049,12 @@ function WoWAI.Render()
 			b.who:SetTextColor(st.color[1], st.color[2], st.color[3])
 			b.when:SetText(when or "")
 			b.body:SetWidth(width - 18)
-			b.body:SetText(Display(text))
+			ApplyFont(b.body)
+			if st == ROLE_STYLE.assistant and not dim and db.settings.markdown then
+				b.body:SetText(WoWAI.Rich(text))
+			else
+				b.body:SetText(Display(text))
+			end
 			if dim then
 				b.body:SetTextColor(0.72, 0.72, 0.72)
 			else
@@ -1985,18 +2125,20 @@ function WoWAI.Render()
 			elseif not WoWAI.IsConnected() then
 				Place("system", "Not connected to the bridge. Start it (npm start in the wow-ai folder, or wow-ai in your project), then click Connect below.", "", true)
 			else
-				Place("system", "Click the box below and type to start. Shift-click an item, spell or quest to link it into your message. /wow-ai help lists the commands; /ai <text> and /r work from the game chat too.", "", true)
+				Place("system", "Click the box below and type to start. Shift-click an item, spell or quest to link it into your message. /wow-ai help lists the commands; /ai <text> works from the game chat too. Enter sends, Shift+Enter is a new line, Up recalls what you sent.", "", true)
 			end
 		end
 		for i = n + 1, #ui.bubbles do
 			ui.bubbles[i]:Hide()
 		end
 		ui.content:SetHeight(math.max(y, 1))
-		C_Timer.After(0.05, function()
-			if ui.scroll then
-				ui.scroll:SetVerticalScroll(ui.scroll:GetVerticalScrollRange())
-			end
-		end)
+		if stick then
+			C_Timer.After(0.05, function()
+				if ui.scroll then
+					ui.scroll:SetVerticalScroll(ui.scroll:GetVerticalScrollRange())
+				end
+			end)
+		end
 	end
 	WoWAI.UpdateStatus()
 	WoWAI.RenderChatList()
@@ -2008,7 +2150,7 @@ function WoWAI.ShowCopy(text)
 		local cf = CreateFrame("Frame", "WoWAICopy", UIParent, "BackdropTemplate")
 		cf:SetSize(560, 320)
 		cf:SetPoint("CENTER")
-		cf:SetFrameStrata("FULLSCREEN_DIALOG")
+		cf:SetFrameStrata("DIALOG")
 		cf:SetMovable(true)
 		cf:SetClampedToScreen(true)
 		cf:EnableMouse(true)
@@ -2168,7 +2310,7 @@ end
 function WoWAI.Notify(chat, text, agent, summary)
 	pcall(PlaySound, 3081)
 	WoWAI.UpdateMini()
-	-- Until a real whisper arrives, /r replies to this chat.
+	-- Until a real whisper arrives, /r replies to this chat (with /wow-ai rkey on).
 	run.lastMessenger = "agent"
 	run.lastReplyChat = chat.id
 	EchoToChat(chat, text, agent, summary)
@@ -2216,7 +2358,8 @@ local function SendBoxToAgent(eb)
 	end
 end
 
-local function HookReplyCommand()
+function WoWAI.HookReplyCommand()
+	if not (db and db.settings.replyHook) then return end
 	for i = 1, (NUM_CHAT_WINDOWS or 10) do
 		local eb = _G["ChatFrame" .. i .. "EditBox"]
 		if eb and eb.ProcessChatType and not eb.agentReplyHooked then
@@ -2323,7 +2466,12 @@ local function BuildUI()
 	else
 		f:SetPoint("CENTER")
 	end
-	f:SetFrameStrata("DIALOG")
+	-- MEDIUM and toplevel, like Blizzard's own panels: a panel opened later (an
+	-- NPC's gossip, a vendor, the quest log) comes up in front, and clicking this
+	-- window brings it forward again. DIALOG would sit on top of all of them.
+	f:SetFrameStrata("MEDIUM")
+	f:SetToplevel(true)
+	if s.scale then f:SetScale(s.scale) end
 	f:SetMovable(true)
 	f:SetResizable(true)
 	f:SetClampedToScreen(true)
@@ -2337,7 +2485,7 @@ local function BuildUI()
 		s.point, s.relPoint, s.x, s.y = point, relPoint, x, y
 	end)
 	f:SetBackdrop(BACKDROP)
-	f:SetBackdropColor(0.05, 0.05, 0.07, 0.95)
+	f:SetBackdropColor(0.05, 0.05, 0.07, s.alpha or 0.95)
 	f:SetBackdropBorderColor(0.6, 0.6, 0.6, 1)
 	f:Hide()
 	tinsert(UISpecialFrames, "WoWAIFrame")
@@ -2440,7 +2588,7 @@ local function BuildUI()
 	-- the same on every client.
 	local menu = CreateFrame("Frame", "WoWAIChatMenu", f, "BackdropTemplate")
 	menu:SetSize(110, 4 * 20 + 12)
-	menu:SetFrameStrata("TOOLTIP")
+	menu:SetFrameStrata("DIALOG")
 	menu:SetBackdrop({
 		bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
 		edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
@@ -2579,6 +2727,12 @@ local function BuildUI()
 	scroll:HookScript("OnSizeChanged", function(self, w, h)
 		if ui.frame:IsShown() then WoWAI.Render() end
 	end)
+	-- Ctrl + mouse wheel over the transcript changes the text size.
+	scroll:HookScript("OnMouseWheel", function(self, delta)
+		if IsControlKeyDown and IsControlKeyDown() then
+			WoWAI.SetFontSize((db.settings.fontSize or 14) + (delta > 0 and 1 or -1))
+		end
+	end)
 
 	-- Input box, with Send docked at its right end like a messaging app.
 	local SEND_W = 84
@@ -2605,8 +2759,40 @@ local function BuildUI()
 	input:SetFontObject(ChatFontNormal)
 	input:SetMaxLetters(0)
 	input:SetSize(500, 40)
-	input:SetScript("OnEnterPressed", function() WoWAI.SendFromInput() end)
+	-- Enter sends; Shift+Enter starts a new line.
+	input:SetScript("OnEnterPressed", function(self)
+		if self and IsShiftKeyDown and IsShiftKeyDown() then
+			self:Insert("\n")
+			return
+		end
+		WoWAI.SendFromInput()
+	end)
 	input:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+	-- Up / Down in an empty box walk back through what was sent in this chat.
+	input:SetScript("OnArrowPressed", function(self, key)
+		if key ~= "UP" and key ~= "DOWN" then return end
+		local c = ActiveChat()
+		if not c or (not self.recall and Trim(self:GetText() or "") ~= "") then return end
+		local sent = {}
+		for _, m in ipairs(c.history) do
+			if m.role == "user" and m.text then
+				sent[#sent + 1] = (m.text:gsub("\n\n%-%-%- Linked from the game %-%-%-.*$", ""))
+			end
+		end
+		if #sent == 0 then return end
+		local i = (self.recall or (#sent + 1)) + (key == "UP" and -1 or 1)
+		if i < 1 then i = 1 end
+		if i > #sent then
+			self.recall = nil
+			self:SetText("")
+			return
+		end
+		self.recall = i
+		self:SetText(sent[i])
+	end)
+	input:SetScript("OnTextChanged", function(self, userInput)
+		if userInput then self.recall = nil end
+	end)
 	inScroll:SetScrollChild(input)
 	inScroll:HookScript("OnSizeChanged", function(self, w, h)
 		input:SetWidth(w)
@@ -2697,7 +2883,8 @@ local function BuildUI()
 	else
 		m:SetPoint("TOP", UIParent, "TOP", 0, -40)
 	end
-	m:SetFrameStrata("DIALOG")
+	m:SetFrameStrata("MEDIUM")
+	m:SetToplevel(true)
 	m:SetMovable(true)
 	m:SetClampedToScreen(true)
 	m:EnableMouse(true)
@@ -2780,6 +2967,7 @@ function WoWAI.Toggle(show)
 	ui.quitting = nil
 	db.settings.shown = show
 	if show then
+		run.stickBottom = true
 		WoWAI.Render()
 		-- No auto-focus: the game keeps the keyboard until you click the box.
 		-- No automatic hello either: if the bridge hasn't been seen, the panel
@@ -2803,6 +2991,134 @@ function WoWAI.Minimize(mini)
 end
 
 ---------------------------------------------------------------------------
+-- Look and manners: text size, scale, getting out of the way
+---------------------------------------------------------------------------
+
+function WoWAI.SetFontSize(size)
+	size = tonumber(size)
+	if size then size = math.max(9, math.min(24, math.floor(size))) end
+	db.settings.fontSize = size
+	run.stickBottom = true
+	WoWAI.Render()
+end
+
+function WoWAI.SetScale(scale)
+	scale = tonumber(scale)
+	if scale then scale = math.max(0.6, math.min(1.6, scale)) end
+	db.settings.scale = scale
+	if ui.frame then ui.frame:SetScale(scale or 1) end
+end
+
+function WoWAI.SetAlpha(alpha)
+	alpha = tonumber(alpha)
+	if alpha then alpha = math.max(0.2, math.min(1, alpha)) end
+	db.settings.alpha = alpha
+	if ui.frame then ui.frame:SetBackdropColor(0.05, 0.05, 0.07, alpha or 0.95) end
+end
+
+-- The window never competes with the game for attention: it collapses to the
+-- mini bar when combat starts and when an NPC's panel opens underneath it, and
+-- comes back when that is over. Both can be turned off (/wow-ai combat, yield).
+local NPC_PANELS = {
+	"GossipFrame", "QuestFrame", "MerchantFrame", "ClassTrainerFrame", "BankFrame", "TaxiFrame",
+	"FlightMapFrame", "AuctionHouseFrame", "AuctionFrame", "MailFrame", "TradeFrame", "ItemTextFrame",
+	"TabardFrame", "GuildRegistrarFrame", "PetStableFrame",
+}
+
+-- Screen rectangle of a frame, with its scale applied so two frames compare.
+local function ScreenRect(frame)
+	local l, r, t, b = frame:GetLeft(), frame:GetRight(), frame:GetTop(), frame:GetBottom()
+	local sc = frame:GetEffectiveScale()
+	if not (l and r and t and b and sc) then return nil end
+	return l * sc, r * sc, t * sc, b * sc
+end
+
+local function OverlapsNpcPanel()
+	if not ui.frame or not ui.frame:IsShown() then return false end
+	local l, r, t, b = ScreenRect(ui.frame)
+	if not l then return false end
+	for _, name in ipairs(NPC_PANELS) do
+		local p = _G[name]
+		if type(p) == "table" and p.IsShown and p:IsShown() and p.GetLeft then
+			local pl, pr, pt, pb = ScreenRect(p)
+			if pl and pl < r and pr > l and pb < t and pt > b then return true end
+		end
+	end
+	return false
+end
+
+local function AnyNpcPanelShown()
+	for _, name in ipairs(NPC_PANELS) do
+		local p = _G[name]
+		if type(p) == "table" and p.IsShown and p:IsShown() then return true end
+	end
+	return false
+end
+
+-- why: "combat" or "npc". Remembers that it was us who collapsed the window.
+local function StepAside(why)
+	if not ui.frame or not ui.frame:IsShown() then return end
+	run.aside = run.aside or {}
+	run.aside[why] = true
+	WoWAI.Minimize(true)
+end
+
+local function ComeBack(why)
+	if not run.aside or not run.aside[why] then return end
+	run.aside[why] = nil
+	if next(run.aside) then return end -- still in combat, or a panel is still open
+	run.aside = nil
+	-- Only if nobody touched it meanwhile: still collapsed, not closed.
+	if db.settings.shown and db.settings.minimized then WoWAI.Minimize(false) end
+end
+
+function WoWAI.OnNpcPanel(opened)
+	-- An NPC is talking: the keyboard goes back to the game either way.
+	if opened and ui.input and ui.input:HasFocus() then ui.input:ClearFocus() end
+	if not db.settings.yield then return end
+	-- The panel is positioned after its event; look a moment later.
+	C_Timer.After(0.2, function()
+		local ok, err = pcall(function()
+			if opened then
+				if OverlapsNpcPanel() then StepAside("npc") end
+			elseif not AnyNpcPanelShown() then
+				ComeBack("npc")
+			end
+		end)
+		if not ok then run.yieldError = tostring(err) end
+	end)
+end
+
+function WoWAI.OnCombat(entering)
+	if entering then
+		if ui.input and ui.input:HasFocus() then ui.input:ClearFocus() end
+		if db.settings.combatHide then StepAside("combat") end
+	else
+		ComeBack("combat")
+	end
+end
+
+-- Key Bindings > AddOns > WoW AI (Bindings.xml), and the addon compartment
+-- button by the minimap (the .toc's AddonCompartmentFunc).
+BINDING_HEADER_WOWAI = "WoW AI"
+BINDING_NAME_WOWAI_TOGGLE = "Open / close the chat window"
+BINDING_NAME_WOWAI_FOCUS = "Open the chat and start typing"
+
+function WoWAI_ToggleBinding()
+	if db and ui.frame then WoWAI.Toggle() end
+end
+
+function WoWAI_FocusBinding()
+	if not (db and ui.frame) then return end
+	WoWAI.Toggle(true)
+	if ui.input then ui.input:SetFocus() end
+end
+
+function WoWAI_OnAddonCompartmentClick()
+	if db and ui.frame then WoWAI.Toggle() end
+end
+
+---------------------------------------------------------------------------
 -- Slash commands
 ---------------------------------------------------------------------------
 
@@ -2811,7 +3127,13 @@ local HELP = table.concat({
 	"/wow-ai mini                   collapse to the small bar (click the bar to expand)",
 	"/wow-ai hide                   hide the window completely",
 	"/ai <text>                         send <text> to the current chat straight from the game chat box (/wow-ai <text> too). A message that starts with a command word is still sent when the rest of the line doesn't fit that command",
-	"/r <text>                          replies to the agent when it was the last to message you (else normal whisper reply)",
+	"/wow-ai rkey on|off            let /r in the game chat box reply to the agent when it was the last to message you. Off by default: it has to patch Blizzard's chat box, which can block /cast-style commands typed there",
+	"/wow-ai font <9-24|default>    transcript text size (Ctrl + mouse wheel over the transcript does the same)",
+	"/wow-ai scale <0.6-1.6>        size of the whole window",
+	"/wow-ai alpha <0.2-1>          how solid the window background is",
+	"/wow-ai combat on|off          collapse to the mini bar while in combat, and come back after (on by default)",
+	"/wow-ai yield on|off           collapse when an NPC panel (gossip, vendor, quest...) opens underneath (on by default)",
+	"/wow-ai markdown on|off        show replies with their markdown rendered (on by default) or raw",
 	"/wow-ai echo summary|full|short|off|<chars>   how much of each reply to print in the game chat (summary = the agent's closing TL;DR lines)",
 	"/wow-ai longchat on|off        let the game chat box take 4000 characters (for long /ai messages)",
 	"/wow-ai new [name]             start a new chat (its own agent session, like a new terminal)",
@@ -2860,6 +3182,11 @@ local COMMAND_ARGS = {
 	context = { [""] = true, on = true, off = true }, ctx = { [""] = true, on = true, off = true },
 	mode = { [""] = true, pixel = true, reload = true },
 	signal = { [""] = true, on = true, off = true }, longchat = { [""] = true, on = true, off = true },
+	rkey = { [""] = true, on = true, off = true }, combat = { [""] = true, on = true, off = true },
+	yield = { [""] = true, on = true, off = true }, markdown = { [""] = true, on = true, off = true },
+	font = function(rest) return rest == "" or rest == "default" or tonumber(rest) ~= nil end,
+	scale = function(rest) return rest == "" or rest == "default" or tonumber(rest) ~= nil end,
+	alpha = function(rest) return rest == "" or rest == "default" or tonumber(rest) ~= nil end,
 	auto = OnOffOrNumber,
 	echo = function(rest) return rest == "" or rest == "summary" or rest == "full" or rest == "short" or rest == "off" or tonumber(rest) ~= nil end,
 	bind = 1, agent = 1,
@@ -3015,6 +3342,46 @@ SlashCmdList["WOWAI"] = function(msg)
 		ApplyLongChat()
 		AddHistory(c, "system", "game chat box limit: " .. (s.longchat and "4000 characters (fine for /ai; real chat over 255 may be rejected by the server)" or "255 (default)"))
 		WoWAI.Render()
+	elseif cmd == "rkey" then
+		rest = rest:lower()
+		if rest == "on" then
+			s.replyHook = true
+			WoWAI.HookReplyCommand()
+		elseif rest == "off" then
+			s.replyHook = false
+		end
+		local note
+		if s.replyHook then
+			note = "ON. Slash commands typed in the chat box that cast or target (/cast, /use, /target) may be blocked while it is on; macros and keybinds are not affected."
+		elseif rest == "off" then
+			note = "off (fully undone after the next /reload)."
+		else
+			note = "off. /ai <text> sends from the game chat box either way."
+		end
+		AddHistory(c, "system", "/r reply to the agent is " .. note)
+		WoWAI.Render()
+	elseif cmd == "combat" or cmd == "yield" or cmd == "markdown" then
+		local key = cmd == "combat" and "combatHide" or cmd
+		rest = rest:lower()
+		if rest == "on" then s[key] = true elseif rest == "off" then s[key] = false end
+		local what = cmd == "combat" and "collapse to the mini bar in combat"
+			or cmd == "yield" and "collapse when an NPC panel opens underneath"
+			or "render markdown in replies"
+		AddHistory(c, "system", what .. ": " .. (s[key] and "on" or "off"))
+		run.stickBottom = true
+		WoWAI.Render()
+	elseif cmd == "font" then
+		if rest ~= "" then WoWAI.SetFontSize(tonumber(rest)) end
+		AddHistory(c, "system", "text size: " .. tostring(s.fontSize or "default") .. (rest == "default" and " (back to the game's chat font after /reload)" or ""))
+		WoWAI.Render()
+	elseif cmd == "scale" then
+		if rest ~= "" then WoWAI.SetScale(tonumber(rest)) end
+		AddHistory(c, "system", "window scale: " .. tostring(s.scale or 1))
+		WoWAI.Render()
+	elseif cmd == "alpha" then
+		if rest ~= "" then WoWAI.SetAlpha(tonumber(rest)) end
+		AddHistory(c, "system", "background opacity: " .. tostring(s.alpha or 0.95))
+		WoWAI.Render()
 	elseif cmd == "signal" then
 		if rest == "on" then s.signal = true elseif rest == "off" then s.signal = false end
 		AddHistory(c, "system", "signal check is " .. (s.signal and "on" or "off"))
@@ -3090,6 +3457,22 @@ local ev = CreateFrame("Frame")
 ev:RegisterEvent("ADDON_LOADED")
 ev:RegisterEvent("PLAYER_LOGIN")
 ev:RegisterEvent("PLAYER_REGEN_ENABLED")
+ev:RegisterEvent("PLAYER_REGEN_DISABLED")
+-- NPC panels opening and closing. Not every client has every event, and
+-- registering an unknown one is an error, so each is tried on its own.
+local NPC_OPEN = {
+	GOSSIP_SHOW = true, QUEST_GREETING = true, QUEST_DETAIL = true, QUEST_PROGRESS = true, QUEST_COMPLETE = true,
+	MERCHANT_SHOW = true, TRAINER_SHOW = true, BANKFRAME_OPENED = true, TAXIMAP_OPENED = true,
+	AUCTION_HOUSE_SHOW = true, MAIL_SHOW = true, TRADE_SHOW = true, PLAYER_INTERACTION_MANAGER_FRAME_SHOW = true,
+}
+local NPC_CLOSE = {
+	GOSSIP_CLOSED = true, QUEST_FINISHED = true, MERCHANT_CLOSED = true, TRAINER_CLOSED = true,
+	BANKFRAME_CLOSED = true, TAXIMAP_CLOSED = true, AUCTION_HOUSE_CLOSED = true, MAIL_CLOSED = true,
+	TRADE_CLOSED = true, PLAYER_INTERACTION_MANAGER_FRAME_HIDE = true,
+}
+for _, set in ipairs({ NPC_OPEN, NPC_CLOSE }) do
+	for name in pairs(set) do pcall(ev.RegisterEvent, ev, name) end
+end
 ev:RegisterEvent("UPDATE_MACROS")
 ev:RegisterEvent("CHAT_MSG_WHISPER")
 ev:RegisterEvent("CHAT_MSG_BN_WHISPER")
@@ -3098,6 +3481,10 @@ ev:SetScript("OnEvent", function(self, event, arg1)
 		if arg1 == ADDON_NAME then
 			InitDB()
 		end
+	elseif NPC_OPEN[event] or NPC_CLOSE[event] then
+		if db and ui.frame then WoWAI.OnNpcPanel(NPC_OPEN[event] == true) end
+	elseif event == "PLAYER_REGEN_DISABLED" then
+		if db and ui.frame then WoWAI.OnCombat(true) end
 	elseif event == "CHAT_MSG_WHISPER" or event == "CHAT_MSG_BN_WHISPER" then
 		-- A real person whispered: /r belongs to them again.
 		run.lastMessenger = "player"
@@ -3136,7 +3523,7 @@ ev:SetScript("OnEvent", function(self, event, arg1)
 		WoWAI.ArmAutoRefresh()
 		WoWAI.UpdateDot()
 		if db.settings.longchat then ApplyLongChat() end
-		HookReplyCommand()
+		WoWAI.HookReplyCommand()
 		C_Timer.NewTicker(TICK_SECONDS, Tick)
 		C_Timer.After(3, WoWAI.SayHello)
 	elseif event == "UPDATE_MACROS" then
@@ -3148,6 +3535,7 @@ ev:SetScript("OnEvent", function(self, event, arg1)
 			ReloadUI()
 		elseif db then
 			WoWAI.ArmAutoRefresh()
+			if ui.frame then WoWAI.OnCombat(false) end
 		end
 	end
 end)
