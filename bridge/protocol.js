@@ -356,6 +356,10 @@ function luaTable(globalName, records, opts = {}) {
   if (opts.v) lines.push(`\tv = ${Number(opts.v) || 0},`);
   if (opts.parallel) lines.push(`\tparallel = { max = ${Number(opts.parallel.max) || 0}, running = ${Number(opts.parallel.running) || 0}, queued = ${Number(opts.parallel.queued) || 0} },`);
   if (opts.info) lines.push(luaInfo(opts.info));
+  // The sound-file channel armed for this game session (bridge/signals.js): its id,
+  // which ON self-test file was written, and the presence beats raised so far.
+  const sig = opts.signals;
+  if (sig && sig.id) lines.push(`\tsignals = { id = ${luaStr(sig.id)}, on = ${Number(sig.on) || 0}, presence = ${Number(sig.presence) || 0} },`);
   lines.push('\treplies = {');
   for (const r of records) {
     lines.push('\t\t{');

@@ -1,7 +1,7 @@
 // Runs the real bridge.js (a copy, in a temp folder) against a fake agent and a
 // fake game folder, and feeds it messages the way the reload transport does.
 // Covers what only shows with real processes: a message over the parallel limit
-// is acknowledged and reported as queued, Stop kills the running agent and lets
+// is reported as queued (the sound-file acknowledgement needs a running game), Stop kills the running agent and lets
 // the queued one in, a chat's model and effort reach the agent's command line,
 // and the bridge restarts itself when its code changes while idle.
 'use strict';
@@ -32,7 +32,7 @@ test('queue, stop, model/effort and self-restart, end to end with a fake agent',
   const addons = path.join(dir, 'AddOns');
   const work = path.join(dir, 'work');
   for (const d of [bridgeDir, work, path.join(addons, 'WoWAI', 'ack'), path.join(addons, 'WoWAI', 'sig')]) fs.mkdirSync(d, { recursive: true });
-  for (const f of ['bridge.js', 'agents.js', 'protocol.js']) fs.copyFileSync(path.join(ROOT, 'bridge', f), path.join(bridgeDir, f));
+  for (const f of ['bridge.js', 'agents.js', 'protocol.js', 'signals.js']) fs.copyFileSync(path.join(ROOT, 'bridge', f), path.join(bridgeDir, f));
   fs.writeFileSync(path.join(addons, 'WoWAI', 'WoWAI.toc'), '');
   const saved = path.join(dir, 'WoWAI.lua');
   const inbox = path.join(addons, 'WoWAI', 'Inbox.lua');
@@ -60,7 +60,6 @@ test('queue, stop, model/effort and self-restart, end to end with a fake agent',
     const m = new RegExp(`chat = "${chat}",\\s*id = ${id},\\s*status = "(\\w+)",\\s*text = "((?:[^"\\\\]|\\\\.)*)"`).exec(src);
     return m && { status: m[1], text: m[2], src };
   };
-  const acked = id => fs.statSync(path.join(addons, 'WoWAI', 'ack', String(id).padStart(3, '0') + '.wav')).size > 0;
 
   try {
     await until('the bridge to come up', () => /Leave this window open/.test(out));
@@ -69,12 +68,10 @@ test('queue, stop, model/effort and self-restart, end to end with a fake agent',
     // A long job takes the only slot.
     send(1, 'a', [`["text"] = "${hex('long job')}",`, '["cwd"] = "",']);
     await until('job 1 to be working', () => (record('a', 1) || {}).status === 'working');
-    assert.ok(acked(1));
 
     // A second chat is over the limit: acknowledged and shown as queued, not ignored.
     send(2, 'b', [`["text"] = "${hex('quick job')}",`, '["cwd"] = "",', '["model"] = "opus",', '["effort"] = "max",']);
     const q = await until('job 2 to be queued', () => { const r = record('b', 2); return r && r.status === 'queued' && r; });
-    assert.ok(acked(2), 'a queued message is acknowledged');
     assert.match(q.text, /1 agents are running \(the limit is 1\)/);
     assert.match(q.src, /parallel = \{ max = 1, running = 1, queued = 1 \}/);
     assert.match(q.src, /v = 2,/);
