@@ -1,12 +1,15 @@
 # wow-ai
 
 <p align="center">
-  <img src="docs/screenshot.jpg" alt="The WoW AI chat window open in Goldshire, with a message on its way to a coding agent" width="900">
+  <img src="docs/screenshot.jpg" alt="The WoW AI window in Orgrimmar, in Horde colours: the chat list, an agent's reply with an Allow button, and the Agent, Model, Effort and Folder chips above the input box" width="900">
 </p>
 
 Chat with your local coding agents from inside **World of Warcraft: Forever**: [Claude Code](https://claude.com/claude-code), [OpenAI Codex](https://developers.openai.com/codex), [xAI's Grok Build](https://docs.x.ai/build/overview), Google's Antigravity CLI and Hermes Agent. Send a task, go back to questing, get pinged in-game when the answer lands. No alt-tabbing, no `/reload` per message.
 
-- Multiple chats, each its own persistent agent session (like separate terminals), running in parallel. Each chat picks its agent and its folder
+- Multiple chats, each its own persistent agent session (like separate terminals), running in parallel. Each chat picks its agent, model, effort and folder, from chips above the input box
+- An agents board: every chat's status, model, running time and last action in one list, with **Open** and **Stop**; click a row and type to send to that agent
+- A real **Stop** that ends the agent's run on your PC, not just the wait
+- A window in your faction's colours (Horde red, Alliance blue) on Blizzard's own dialog frame, with a settings panel for opacity, size and text size
 - Live progress while the agent works: action count, elapsed time, the files it's editing and commands it's running
 - Replies echoed into the game chat; `/r` replies to the agent when it was the last to message you
 - The agent knows your character, level, zone, talents, professions and quest log (optional), and you can shift-click items, spells and quests into a message
@@ -129,6 +132,14 @@ Every chat that hasn't picked its own folder now works in `realms`, and the pane
 ## Use
 
 In game: `/wow-ai` opens the window. Until the bridge has answered, a **Connect** button sits where Send would be: start the bridge, click it, and the light turns green (a message typed before that stays in the box). Then click the input box, type, Enter. The reply arrives with the whisper sound; the window's light shows the bridge state (green/yellow/red, hover for details), and **Reconnect** shows up if the bridge goes quiet.
+
+The window, from the top:
+
+- **Header.** Your faction's crest, the chat's name and folder, the bridge light and a status line. The gear opens **Settings** (sliders for background opacity, window size and text size; switches for markdown, collapsing in combat, stepping aside for NPC panels, sending your character's context and the long chat box; what the game chat shows of each reply). The button next to it minimizes to the small bar.
+- **Chat list** (left). One row per chat with a status dot: grey idle, yellow working, blue queued, green new reply, red error. Hover a row for what it runs on, its folder and its last action.
+- **Transcript.** Your messages sit to the right; replies are labelled with the agent, model and effort that wrote them. Click a message to copy it.
+- **Chips** (above the input box). **Agent**, **Model**, **Effort** and **Folder** for this chat: click one to change it. A value the chat chose itself is gold; one it takes from the bridge is plain. **Agents** switches the transcript for the agents board and back.
+- **Input box.** Enter sends, Shift+Enter is a new line, Up recalls what you sent. **Stop** appears under it while the agent works and ends the run on the bridge.
 
 Right-clicking a chat in the left panel opens a small menu with **Rename...**, **Folder...** and **Agent...** (right-click again to close it); the trash can on the row deletes the chat after an OK/Cancel confirm. **Folder...** sets the folder this chat's agent works in (same as `/wow-ai cd` below), **Agent...** which agent answers it (same as `/wow-ai agent`); each chat keeps its own, so you can have chats on different projects, with different agents, side by side.
 
