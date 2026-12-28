@@ -13,6 +13,10 @@
 //        flip a signal .wav per message, and also write Inbox.lua for the
 //        reload path.
 //
+// The bridge restarts itself (through supervisor.js) when its own code or
+// config.json changes and no agent is running, so an update made from inside
+// the game takes effect without anybody touching this window.
+//
 // Zero npm dependencies. Run with npm start or `node bridge.js`.
 //   --once            handle one pending SavedVariables prompt and exit
 //   --inject "text"   pretend the strip said this and exit when done
@@ -151,6 +155,8 @@ function noteMessage(job, role, text) {
   if (job.cwd) c.cwd = job.cwd;
   const m = { role, text: String(text ?? '').slice(0, 4000), id: job.id, t: Math.floor(Date.now() / 1000) };
   if (role === 'assistant' && job.agent) m.agent = job.agent;
+  if (role === 'assistant' && (job.ranModel || job.model)) m.model = job.ranModel || job.model;
+  if (role === 'assistant' && job.effort) m.effort = job.effort;
   c.messages.push(m);
   while (c.messages.length > 200) c.messages.shift();
   c.updated = Date.now();
@@ -290,7 +296,11 @@ function takeMapCommands(job, text) {
 // Slot file / Inbox.lua body: see protocol.luaTable.
 function slotFile(globalName, records, urgent = true) {
   const map = Date.now() < mapShareUntil && (urgent || mapLuaSize() <= MAP_PROGRESS_MAX) ? state.map : null;
-  return P.luaTable(globalName, records, { cwd: DEFAULT_CWD, restore: pendingRestore, agent: DEFAULT_AGENT, agents: A.agentIds(), map });
+  return P.luaTable(globalName, records, {
+    cwd: DEFAULT_CWD, restore: pendingRestore, agent: DEFAULT_AGENT, agents: A.agentIds(), map,
+    v: P.PROTOCOL_VERSION, info: A.agentInfo(cfg),
+    parallel: { max: MAX_PARALLEL, running: running.size, queued: queued.size },
+  });
 }
 
 function addonInstalled() {
@@ -343,6 +353,20 @@ function signal(kind, id, on) {
   try { atomicWrite(file, on ? SILENT_WAV : Buffer.alloc(0)); } catch {}
 }
 
+// "The bridge has read message NNN": ack/NNN.wav turns valid. Slot numbers
+// wrap, so the files just ahead are emptied again (the game would otherwise take
+// an ack left over from 200 messages ago for its own), except the ones that
+// were acknowledged a moment ago: records don't always arrive in id order.
+const recentAcks = new Map(); // slot number -> when
+function ack(id) {
+  const now = Date.now();
+  signal('ack', id, true);
+  recentAcks.set(slotNumber(id), now);
+  for (let j = 1; j <= 20; j++) {
+    if (now - (recentAcks.get(slotNumber(id + j)) || 0) > 10 * 60 * 1000) signal('ack', id + j, false);
+  }
+}
+
 // Heartbeat: act/NNN/kk.wav flips valid for the k-th action of message NNN. The
 // game polls the next one for free, so it can show "12 actions, last one 5 s ago"
 // without spending a reply slot.
@@ -377,6 +401,56 @@ function presenceBeat() {
     try { atomicWrite(presenceFile(n), Buffer.alloc(0)); } catch {}
   }
   saveState();
+}
+
+// ---------------------------------------------------------------------------
+// Self-restart
+// ---------------------------------------------------------------------------
+
+// An agent working from inside the game can edit the bridge itself. Node has
+// already loaded the old code, so once the files have changed, held still for
+// a few seconds and nothing is running or queued, the bridge exits with
+// RESTART_CODE and supervisor.js starts the new one. A file that doesn't parse
+// is left alone (and said so once) until it changes again: a broken edit must
+// not take a working bridge down.
+const RESTART_CODE = 75;
+const WATCHED = [__filename, path.join(HERE, 'agents.js'), path.join(HERE, 'protocol.js'), CONFIG_FILE];
+function stampOf(file) {
+  try { const st = fs.statSync(file); return `${st.mtimeMs}:${st.size}`; } catch { return ''; }
+}
+const bootStamps = Object.fromEntries(WATCHED.map(f => [f, stampOf(f)]));
+let changeSeen = { sig: '', at: 0, refused: '' };
+
+function changedFiles() {
+  return WATCHED.filter(f => stampOf(f) !== bootStamps[f]);
+}
+
+function parses(file) {
+  if (file === CONFIG_FILE) {
+    try { JSON.parse(fs.readFileSync(file, 'utf8')); return ''; } catch (e) { return e.message; }
+  }
+  const { spawnSync } = require('child_process');
+  const r = spawnSync(process.execPath, ['--check', file], { windowsHide: true, encoding: 'utf8' });
+  return r.status === 0 ? '' : String(r.stderr || r.error || 'does not parse').trim().split('\n').slice(0, 4).join(' | ');
+}
+
+function checkSelfRestart() {
+  const changed = changedFiles();
+  if (!changed.length) { changeSeen = { sig: '', at: 0, refused: '' }; return; }
+  const sig = changed.map(f => f + '=' + stampOf(f)).join(';');
+  if (sig !== changeSeen.sig) { changeSeen = { sig, at: Date.now(), refused: '' }; return; }
+  if (changeSeen.refused === sig || Date.now() - changeSeen.at < 3000) return;
+  if (running.size || queued.size) return; // never under a working agent
+  for (const f of changed) {
+    const problem = parses(f);
+    if (problem) {
+      changeSeen.refused = sig;
+      log(`${path.basename(f)} changed but does not load (${problem}); still running the old code`);
+      return;
+    }
+  }
+  log(`${changed.map(f => path.basename(f)).join(', ')} changed and nothing is running: restarting`);
+  process.exit(RESTART_CODE);
 }
 
 // ---------------------------------------------------------------------------
@@ -439,6 +513,7 @@ function allowRules(agentId, rules) {
     onDisk.agents[agentId] = { ...(onDisk.agents[agentId] || {}), allowedTools: list };
     if (agentId === 'claude') delete onDisk.allowedTools;
     atomicWrite(CONFIG_FILE, JSON.stringify(onDisk, null, 2) + '\n');
+    bootStamps[CONFIG_FILE] = stampOf(CONFIG_FILE); // our own write: nothing to restart for
   } catch (e) { log('could not save config.json:', e.message); }
   return added;
 }
@@ -455,7 +530,15 @@ function submit(job) {
     markHandled(job);
     forgetChat(job);
     saveState();
-    signal('ack', job.id, true);
+    ack(job.id);
+    return;
+  }
+  if (job.stop) {
+    // The player pressed Stop: kill what this chat has going. No agent run.
+    markHandled(job);
+    saveState();
+    ack(job.id);
+    stopChat(job);
     return;
   }
   if (job.hello) {
@@ -463,7 +546,7 @@ function submit(job) {
     // and refresh the slots so it can read our clock. No agent run.
     markHandled(job);
     saveState();
-    signal('ack', job.id, true);
+    ack(job.id);
     maybeOfferRestore(job);
     // Even an empty set: a client holding layers from a reset bridge must drop them.
     mapShareUntil = Date.now() + MAP_SHARE_MS;
@@ -477,11 +560,50 @@ function submit(job) {
   const q = queued.get(key);
   if (q && q.id === job.id) return;
   if (cur || running.size >= MAX_PARALLEL) {
+    // Waiting its turn is still "received": acknowledge it, or the game keeps
+    // showing the strip and finally hands the message back as never picked up.
+    const waiting = queued.get(key);
+    if (waiting) dropQueued(key, waiting, 'Replaced by a newer message in this chat.');
     queued.set(key, job);
+    signal('sig', job.id, false);
+    resetBeats(job.id);
+    ack(job.id);
+    const why = cur ? 'this chat\'s previous run is still going' : `${running.size} agents are running (the limit is ${MAX_PARALLEL})`;
+    publish(key, { chat: job.chat, id: job.id, status: 'queued', text: `queued: ${why}. It starts as soon as one finishes.`, cwd: job.cwd || '', agent: job.agent || '', model: job.model || '', effort: job.effort || '' }, true);
     log(`#${job.id}${job.session ? '@' + job.session : ''} queued (${cur ? 'chat busy' : running.size + ' running'})`);
     return;
   }
   runJob(job);
+}
+
+// A queued message that will not run after all (stopped, or replaced).
+function dropQueued(key, job, text) {
+  if (queued.get(key) === job) queued.delete(key);
+  markHandled(job);
+  saveState();
+  publish(key, { chat: job.chat, id: job.id, status: 'stopped', text, cwd: job.cwd || '', agent: job.agent || '' }, true);
+  signal('sig', job.id, true);
+  log(`#${job.id}${job.session ? '@' + job.session : ''} dropped from the queue: ${text}`);
+}
+
+// Stop: the record's text names the message to stop (empty = whatever the chat
+// has). A running agent is killed, process tree and all; its 'close' handler
+// then finishes the job as stopped and lets the next one in.
+function stopChat(job) {
+  const key = chatKey(job);
+  const target = /^\d+$/.test(String(job.text || '').trim()) ? Number(String(job.text).trim()) : 0;
+  const tag = `#${job.id}${job.session ? '@' + job.session : ''}`;
+  const q = queued.get(key);
+  let stopped = 0;
+  if (q && (!target || q.id === target)) { dropQueued(key, q, 'Stopped before it started.'); stopped++; }
+  const cur = running.get(key);
+  if (cur && (!target || cur.job.id === target)) {
+    cur.job.stopped = true;
+    log(`${tag} stop: killing #${cur.job.id} (pid ${cur.child.pid})`);
+    killTree(cur.child);
+    stopped++;
+  }
+  if (!stopped) log(`${tag} stop: nothing running for chat ${job.chat || 'default'}${target ? ' with id ' + target : ''}`);
 }
 
 function drainQueue() {
@@ -500,7 +622,7 @@ function runJob(job) {
   const tag = `#${job.id}${job.session ? '@' + job.session : ''}`;
   signal('sig', job.id, false);
   resetBeats(job.id);
-  signal('ack', job.id, true);
+  ack(job.id);
   if (!fs.existsSync(cwd)) {
     log(`${tag} cwd does not exist: ${cwd}`);
     const sibs = siblingFolders();
@@ -520,7 +642,12 @@ function runJob(job) {
   }
   job.agent = agentId;
   const agent = A.AGENTS[agentId];
-  const acfg = A.agentConfig(cfg, agentId);
+  // The chat's own model and effort ("model=", "effort=" flags) go over the
+  // agent's from config.json for this run.
+  const base = A.agentConfig(cfg, agentId);
+  const acfg = { ...base, model: P.cleanModel(job.model) || base.model || '', effort: P.cleanEffort(job.effort) || base.effort || '' };
+  job.model = acfg.model;
+  job.effort = (agent.efforts || []).length ? P.cleanEffort(acfg.effort) : '';
   const cmd = A.resolveCommand(agentId, acfg);
   if (!cmd.found) {
     log(`${tag} ${agentId} not found: ${cmd.note}`);
@@ -570,10 +697,11 @@ function runJob(job) {
     env.WOW_AI_MAP_FILE = mapFileFor(job);
   } catch (e) { log(`${tag} map file unavailable: ${e.message}`); }
 
-  log(`${tag} (${job.via}) ${agent.name} starting in ${cwd}${resume ? ' (resume ' + resume.slice(0, 8) + ')' : ' (new session)'}${ctx ? ' [game context]' : ''}${running.size ? ' [' + (running.size + 1) + ' running]' : ''}`);
+  const runs = [job.model, job.effort].filter(Boolean).join(', ');
+  log(`${tag} (${job.via}) ${agent.name}${runs ? ' [' + runs + ']' : ''} starting in ${cwd}${resume ? ' (resume ' + resume.slice(0, 8) + ')' : ' (new session)'}${ctx ? ' [game context]' : ''}${running.size ? ' [' + (running.size + 1) + ' running]' : ''}`);
   const child = spawn(cmd.file, args, { cwd, env, windowsHide: true, stdio: [input.stdin !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
   running.set(key, { job, child });
-  publish(key, { chat: job.chat, id: job.id, status: 'working', text: resume ? 'thinking...' : 'starting a new session...', cwd, session: resume, agent: agentId }, true);
+  publish(key, { chat: job.chat, id: job.id, status: 'working', text: resume ? 'thinking...' : 'starting a new session...', cwd, session: resume, agent: agentId, model: job.model, effort: job.effort }, true);
   if (input.stdin !== undefined) { child.stdin.on('error', () => {}); child.stdin.end(input.stdin); }
 
   const parser = agent.parser();
@@ -591,7 +719,7 @@ function runJob(job) {
     progress.push(line);
     while (progress.length > 10) progress.shift();
     beat(job);
-    publish(key, { chat: job.chat, id: job.id, status: 'working', text: progress.join('\n'), cwd, session: sessionId, agent: agentId }, false);
+    publish(key, { chat: job.chat, id: job.id, status: 'working', text: progress.join('\n'), cwd, session: sessionId, agent: agentId, model: job.ranModel || job.model, effort: job.effort }, false);
   };
   if (agent.stream === 'text') pushProgress(`${agent.name} is working (no live progress)`);
   if (input.note) notes.push(input.note);
@@ -618,6 +746,7 @@ function runJob(job) {
       return;
     }
     if (r.session) sessionId = r.session;
+    if (r.model) job.ranModel = P.cleanModel(r.model);
     for (const p of r.progress) pushProgress(p);
     for (const d of r.denied) denied.add(d);
     notes.push(...r.notes);
@@ -641,6 +770,7 @@ function runJob(job) {
 
   const timer = setTimeout(() => {
     log(`${tag} timed out after ${cfg.timeoutMs} ms, killing`);
+    job.timedOut = true;
     killTree(child);
   }, cfg.timeoutMs || 1800000);
 
@@ -678,7 +808,11 @@ function runJob(job) {
     if (result) result.text = mapped.text;
     if (mapped.note) notes.push(mapped.note);
     const extra = notes.length ? `\n\n[bridge] ${notes.join('\n\n[bridge] ')}` : '';
-    if (result && !result.error) {
+    if (job.stopped) {
+      finish(job, 'stopped', 'Stopped.', sessionId);
+    } else if (job.timedOut) {
+      finish(job, 'error', `${agent.name} was stopped after ${Math.round((cfg.timeoutMs || 1800000) / 60000)} minutes (timeoutMs in bridge/config.json). The session is kept: send "continue" to pick it up.${extra}`, sessionId, [...denied]);
+    } else if (result && !result.error) {
       const body = String(result.text || '').trim() || (notes.length ? '' : `(${agent.name} finished without a reply)`);
       finish(job, 'done', (body + extra).trim(), sessionId, [...denied]);
     } else if (result) {
@@ -692,7 +826,8 @@ function runJob(job) {
 function finish(job, status, text, session, denied) {
   if (job.finished) return; // spawn failures fire both 'error' and 'close'
   job.finished = true;
-  running.delete(chatKey(job));
+  const mine = running.get(chatKey(job));
+  if (mine && mine.job === job) running.delete(chatKey(job));
   markHandled(job);
   saveState();
   // A finished reply ends with the "TL;DR:" block the system prompt asks for:
@@ -708,8 +843,8 @@ function finish(job, status, text, session, denied) {
     macros = m.macros;
     summary = P.stripMacroBlocks(summary);
   }
-  noteMessage(job, status === 'done' ? 'assistant' : 'system', status === 'done' ? text : 'Bridge error: ' + text);
-  publish(chatKey(job), { chat: job.chat, id: job.id, status, text, summary, cwd: job.cwd, session, denied, macros, agent: job.agent || '' }, true);
+  noteMessage(job, status === 'done' ? 'assistant' : 'system', status === 'done' ? text : status === 'stopped' ? 'Stopped by the player.' : 'Bridge error: ' + text);
+  publish(chatKey(job), { chat: job.chat, id: job.id, status, text, summary, cwd: job.cwd, session, denied, macros, agent: job.agent || '', model: job.ranModel || job.model || '', effort: job.effort || '' }, true);
   signal('sig', job.id, true);
   log(`#${job.id}${job.session ? '@' + job.session : ''} ${status} (${text.length} chars${summary ? ', summary ' + summary.length : ', no summary'})`);
   drainQueue();
@@ -782,7 +917,7 @@ function agentLine(id) {
   if (!cmd.found) return `not found - ${cmd.note}`;
   const where = cmd.args.length ? `${cmd.file} ${cmd.args.join(' ')}` : cmd.file;
   const rules = Array.isArray(acfg.allowedTools) ? acfg.allowedTools.length : 0;
-  return `${where}  [${acfg.permissionMode || 'acceptEdits'}${id === 'codex' ? '' : ', ' + rules + ' allowed tool rules'}${acfg.model ? ', model ' + acfg.model : ''}]`;
+  return `${where}  [${acfg.permissionMode || 'acceptEdits'}${id === 'codex' ? '' : ', ' + rules + ' allowed tool rules'}${acfg.model ? ', model ' + acfg.model : ''}${acfg.effort ? ', effort ' + acfg.effort : ''}]`;
 }
 
 function banner() {
@@ -795,7 +930,8 @@ function banner() {
   console.log(`  addon    : ${addonInstalled() ? 'installed' : 'NOT INSTALLED - run: node setup.js, then restart WoW'}`);
   console.log(`  slots    : ${slotsInstalled() ? SLOTS + ' installed' : 'NOT INSTALLED - run: node setup.js (or node bridge/install-slots.js), then restart WoW'}`);
   console.log(`  capture  : ${cap.enabled ? 'on (' + cap.processName + ', ' + cap.cellsPerRow + 'x' + cap.maxRows + ' cells of ' + cap.cellPx + 'px)' : 'off'}`);
-  console.log(`  parallel : up to ${MAX_PARALLEL} chats at once`);
+  console.log(`  parallel : up to ${MAX_PARALLEL} chats at once; the rest queue`);
+  console.log(`  updates  : ${cfg.selfRestart === false ? 'manual (selfRestart is off in config.json)' : 'restarts itself when its code or config.json changes and no agent is running'}`);
   console.log(`  fallback : ${SAVED_VARS || 'waiting for the first login'}`);
   console.log(`  agent    : ${DEFAULT_AGENT} (default; chats pick their own with /wow-ai agent)`);
   for (const id of A.agentIds()) console.log(`  ${id.padEnd(9)}: ${agentLine(id)}`);
@@ -819,5 +955,6 @@ if (inject !== null) {
     presenceBeat();
     setInterval(presenceBeat, cfg.presenceIntervalMs || 30000);
     if (cap.enabled) startCapture();
+    if (cfg.selfRestart !== false) setInterval(checkSelfRestart, 2000);
   }
 }

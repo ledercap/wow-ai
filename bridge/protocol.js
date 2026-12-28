@@ -113,9 +113,25 @@ function sameFolder(a, b) {
 // session (no prompt), "allow=Rule1,Rule2" = add these permission rules before
 // running, "c" = the record carries a game-context field before the text (an
 // empty one clears the context the bridge keeps), "agent=codex" = run this
-// chat with that agent instead of the bridge's default (see agents.js).
+// chat with that agent instead of the bridge's default (see agents.js),
+// "model=opus" / "effort=high" = the model and reasoning effort for this run
+// (empty = the agent's own from config.json), "x" = stop: kill the run this
+// chat has going (the record's text names the message id; no prompt).
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+
+// A model name as it goes on a command line: an alias or a full id, never a flag.
+function cleanModel(s) {
+  const v = String(s || '').trim();
+  return /^[A-Za-z0-9][\w.:\/\[\]-]{0,79}$/.test(v) ? v : '';
+}
+
+function cleanEffort(s) {
+  const v = String(s || '').trim().toLowerCase();
+  return EFFORTS.includes(v) ? v : '';
+}
+
 function parseFlags(flags) {
-  const out = { newSession: false, hello: false, forget: false, context: false, allow: [], agent: '' };
+  const out = { newSession: false, hello: false, forget: false, stop: false, context: false, allow: [], agent: '', model: '', effort: '' };
   for (const tok of String(flags || '').split(';')) {
     if (tok === 'n') out.newSession = true;
     else if (tok === 'h') out.hello = true;
@@ -123,6 +139,9 @@ function parseFlags(flags) {
     else if (tok === 'c') out.context = true;
     else if (tok.startsWith('allow=')) out.allow.push(...tok.slice(6).split(',').map(s => s.trim()).filter(Boolean));
     else if (tok.startsWith('agent=')) out.agent = tok.slice(6).trim().toLowerCase();
+    else if (tok === 'x') out.stop = true;
+    else if (tok.startsWith('model=')) out.model = cleanModel(tok.slice(6));
+    else if (tok.startsWith('effort=')) out.effort = cleanEffort(tok.slice(7));
   }
   return out;
 }
@@ -165,10 +184,15 @@ function parseOutbox(src) {
   const chat = (b.match(/\["chat"\]\s*=\s*"([0-9a-zA-Z]*)"/) || [])[1] || '';
   const newSession = /\["newSession"\]\s*=\s*true/.test(b);
   const job = { id, session, chat, text, cwd, newSession, via: 'reload' };
+  if (/\["stop"\]\s*=\s*true/.test(b)) job.stop = true;
   const ctx = b.match(/\["ctx"\]\s*=\s*"([0-9a-fA-F]*)"/);
   if (ctx) job.ctx = fromHex(ctx[1]);
   const agent = b.match(/\["agent"\]\s*=\s*"([0-9a-zA-Z_-]*)"/);
   if (agent && agent[1]) job.agent = agent[1].toLowerCase();
+  const model = b.match(/\["model"\]\s*=\s*"([^"\\]*)"/);
+  if (model && cleanModel(model[1])) job.model = cleanModel(model[1]);
+  const effort = b.match(/\["effort"\]\s*=\s*"([a-zA-Z]*)"/);
+  if (effort && cleanEffort(effort[1])) job.effort = cleanEffort(effort[1]);
   const allow = b.match(/\["allow"\]\s*=\s*"([0-9a-fA-F]*)"/);
   if (allow && allow[1]) job.allow = fromHex(allow[1]).split('\x1F').filter(Boolean);
   return job;
@@ -300,9 +324,23 @@ function luaStr(s) {
     + '"';
 }
 
+// Protocol version the slot files announce as `v`. 2 = the bridge understands
+// stop records, per-chat model/effort and acknowledges queued messages; an
+// addon talking to an older bridge (no `v`) keeps to what that one knows.
+const PROTOCOL_VERSION = 2;
+
+// What each agent runs on unless a chat says otherwise, and what it can be
+// switched to: { id: { model, effort, models: [], efforts: [] } }.
+function luaInfo(info) {
+  const rows = Object.entries(info || {}).map(([id, a]) =>
+    `\t\t[${luaStr(id)}] = { model = ${luaStr(a.model || '')}, effort = ${luaStr(a.effort || '')}, models = { ${(a.models || []).map(luaStr).join(', ')} }, efforts = { ${(a.efforts || []).map(luaStr).join(', ')} } },`);
+  return ['\tinfo = {', ...rows, '\t},'].join('\n');
+}
+
 // The slot file / Inbox.lua body: the latest record of every chat, the bridge's
-// clock, default folder and default agent (plus the agents it knows), and
-// (right after a saved-data reset) a restore bundle.
+// clock, default folder and default agent (plus the agents it knows and what
+// they run on), how busy it is, and (right after a saved-data reset) a restore
+// bundle.
 function luaTable(globalName, records, opts = {}) {
   const now = opts.now || Date.now();
   const agents = Array.isArray(opts.agents) ? opts.agents : [];
@@ -314,8 +352,11 @@ function luaTable(globalName, records, opts = {}) {
     `\tcwd = ${luaStr(opts.cwd || '')},`,
     `\tagent = ${luaStr(opts.agent || '')},`,
     `\tagents = { ${agents.map(luaStr).join(', ')} },`,
-    '\treplies = {',
   ];
+  if (opts.v) lines.push(`\tv = ${Number(opts.v) || 0},`);
+  if (opts.parallel) lines.push(`\tparallel = { max = ${Number(opts.parallel.max) || 0}, running = ${Number(opts.parallel.running) || 0}, queued = ${Number(opts.parallel.queued) || 0} },`);
+  if (opts.info) lines.push(luaInfo(opts.info));
+  lines.push('\treplies = {');
   for (const r of records) {
     lines.push('\t\t{');
     lines.push(`\t\t\tchat = ${luaStr(r.chat || '')},`);
@@ -325,6 +366,8 @@ function luaTable(globalName, records, opts = {}) {
     lines.push(`\t\t\tcwd = ${luaStr(r.cwd || '')},`);
     lines.push(`\t\t\tsession = ${luaStr(r.session || '')},`);
     lines.push(`\t\t\tagent = ${luaStr(r.agent || '')},`);
+    if (r.model) lines.push(`\t\t\tmodel = ${luaStr(r.model)},`);
+    if (r.effort) lines.push(`\t\t\teffort = ${luaStr(r.effort)},`);
     if (r.summary) lines.push(`\t\t\tsummary = ${luaStr(r.summary)},`);
     if (Array.isArray(r.denied) && r.denied.length) {
       lines.push(`\t\t\tdenied = { ${r.denied.map(luaStr).join(', ')} },`);
@@ -340,7 +383,7 @@ function luaTable(globalName, records, opts = {}) {
     for (const c of restore.chats) {
       lines.push('\t\t\t{', `\t\t\t\tid = ${luaStr(c.id)},`, `\t\t\t\tname = ${luaStr(c.name)},`, `\t\t\t\tcwd = ${luaStr(c.cwd)},`, '\t\t\t\tmessages = {');
       for (const m of c.messages) {
-        lines.push(`\t\t\t\t\t{ role = ${luaStr(m.role)}, id = ${Number(m.id) || 0}, t = ${Number(m.t) || 0}, agent = ${luaStr(m.agent || '')}, text = ${luaStr(m.text)} },`);
+        lines.push(`\t\t\t\t\t{ role = ${luaStr(m.role)}, id = ${Number(m.id) || 0}, t = ${Number(m.t) || 0}, agent = ${luaStr(m.agent || '')}, model = ${luaStr(m.model || '')}, effort = ${luaStr(m.effort || '')}, text = ${luaStr(m.text)} },`);
       }
       lines.push('\t\t\t\t},', '\t\t\t},');
     }
@@ -550,6 +593,7 @@ module.exports = {
   alreadyHandled, markHandled, pruneStale, MONTH_MS,
   resolveCwd, sameFolder, baseName,
   parseFlags, jobsFromStrip, parseOutbox, systemPrompt, splitSummary,
+  EFFORTS, cleanModel, cleanEffort, PROTOCOL_VERSION, luaInfo,
   ruleFor, describeToolUse,
   luaStr, luaTable, SILENT_WAV,
   MAP_LIMITS, validateMapCommand, newMap, applyMapCommands, extractMapBlocks, parseMapFile, luaMap,

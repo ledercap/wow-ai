@@ -27,9 +27,11 @@ Keys under `agents.claude`, `agents.codex`, `agents.grok`, `agents.agy` and `age
 | `permissionMode` | `"acceptEdits"` | `acceptEdits` auto-approves file edits inside the working folder; `bypassPermissions` approves everything; `default` approves nothing beyond what `allowedTools` names. Claude gets it as `--permission-mode`; for Codex it picks the sandbox (`read-only` / `workspace-write` / none); for Grok it becomes `--permission-mode dontAsk` plus allow rules, or `--always-approve` (headless Grok runs ordinary commands on its own and blocks dangerous ones unless a rule allows them; see [AGENTS.md](AGENTS.md)). |
 | `allowedTools` | git, npm, npx, node, python, pip, pytest, ls, dir, WebSearch, WebFetch | Rules in Claude Code's syntax: `Bash(git:*)` allows any command starting with `git`, `WebSearch` a tool. Passed to Claude as `--allowedTools`, translated to Grok's `--allow` globs, ignored by Codex. The **Allow & retry** button in game appends rules here permanently. |
 | `deniedTools` | `[]` | Rules the agent may never use, same syntax. Claude: `--disallowedTools`; Grok: `--deny`, which wins over everything, `bypassPermissions` included; ignored by Codex. |
-| `model` | `""` | Passed to the CLI (`--model` / `-m`) when non-empty. Empty uses the CLI's default. |
+| `model` | `""` | Passed to the CLI (`--model` / `-m`) when non-empty. Empty uses the CLI's default. A chat can pick its own in game (the Model chip, `/wow-ai model`), which goes over this for that chat. |
+| `effort` | `""` | Reasoning effort: `low`, `medium`, `high`, `xhigh` or `max`. Claude gets it as `--effort`, Codex as `model_reasoning_effort` (anything above `high` runs as `high`); the other agents take none. A chat can pick its own (the Effort chip, `/wow-ai effort`). |
+| `models`, `efforts` | per agent | What the Model and Effort chips list in game. Claude defaults to `fable`, `opus`, `sonnet`, `haiku` and all five efforts; any other model name can still be typed. |
 | `path` | `""` | Full path to the executable. Empty means: look in the installer's folder, then (for Codex) `CODEX_BIN`, then `PATH`, then npm's launcher. A `.js` path is run with the bridge's Node. |
-| `extraArgs` | `[]` | More command-line arguments, added verbatim (before Codex's `resume` subcommand). |
+| `extraArgs` | `[]` | More command-line arguments, added verbatim (before Codex's `resume` subcommand). For Claude, `["--add-dir", "C:\\path\\to\\folder"]` lets every chat read and edit a folder besides its own, e.g. the wow-ai folder itself, so the addon and bridge can be changed from inside the game. |
 | `networkAccess` (codex only) | `false` | `true` lets commands inside Codex's `workspace-write` sandbox reach the network (`-c sandbox_workspace_write.network_access=true`). |
 
 A `config.json` from before agents existed kept Claude's settings at the top level (`claudePath`, `model`, `permissionMode`, `allowedTools`). The bridge still reads them, under anything in `agents.claude`; `setup.js` moves them down.
@@ -40,8 +42,9 @@ A `config.json` from before agents existed kept Claude's settings at the top lev
 |---|---|---|
 | `gameContext` | `true` | Put the character/zone context the addon sends into the agent's system prompt. `false` ignores it, for a bridge only ever used on unrelated projects. The addon has its own switch, `/wow-ai context off`, which also clears what the bridge holds. |
 | `primerFile` | `"docs/WOW-ADDON-PRIMER.md"` | A markdown file appended to the system prompt together with the game context, whatever folder the chat works in: how to write addons and macros for this client. Relative to the wow-ai folder, or absolute. Re-read on every run, so edits count at once. `""` sends none. Off whenever the context is off. |
-| `maxParallel` | `3` | How many chats may run an agent at the same time. Further messages queue per chat. |
-| `timeoutMs` | `1800000` (30 min) | A run longer than this is killed (with its children) and reported as an error in game. |
+| `maxParallel` | `3` | How many chats may run an agent at the same time. Further messages are acknowledged and wait their turn; the game shows them as queued. |
+| `selfRestart` | `true` | Restart the bridge when its own code (`bridge.js`, `agents.js`, `protocol.js`) or `config.json` changes and nothing is running or queued. A changed file that does not parse is ignored until it changes again. Needs `supervisor.js` (`npm start`) to bring it back up. |
+| `timeoutMs` | `1800000` (30 min) | A run longer than this is killed (with its children) and reported as an error in game; the session is kept, so "continue" picks it up. |
 | `progressWriteMs` | `3000` | Minimum gap between progress writes to the slot files. Final replies are written immediately. |
 | `pollMs` | `750` | How often the bridge checks the SavedVariables file for a reload-path message. |
 

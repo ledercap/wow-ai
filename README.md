@@ -147,7 +147,10 @@ Right-clicking a chat in the left panel opens a small menu with **Rename...**, *
 | `/wow-ai echo summary\|full\|short\|off\|<chars>` | how much of each reply to print into the game chat. `summary` (the default) prints only the agent's closing TL;DR lines, the full reply is in the window behind `[open]`; `full` prints up to 4000 chars, `short` one preview line |
 | `/wow-ai longchat on` | let the game chat box take 4000 characters, for long `/ai` messages |
 | `/wow-ai bind <key>` | hotkey: checks for a reply while waiting, otherwise toggles the window |
-| `/wow-ai cancel` | stop waiting on this chat's reply |
+| `/wow-ai model [name]` | the model this chat runs on (`fable`, `opus`, `sonnet`... or a full id); no name shows it, `default` goes back to the bridge's. The **Model** chip above the input box does the same |
+| `/wow-ai effort [low\|medium\|high\|xhigh\|max]` | how hard the agent thinks; `default` goes back to the bridge's. The **Effort** chip does the same |
+| `/wow-ai board` | the agents board: every chat's status, model, running time and last action, with Open and Stop; click a row and type to send to that agent |
+| `/wow-ai stop` | stop this chat's agent run on the bridge (`/wow-ai cancel` is the same, and so is the Stop button) |
 | `/wow-ai resend` | show the strip again if the bridge missed it |
 | `/wow-ai reload` | reload the UI now (also frees the slot pool) |
 | `/wow-ai mode reload` | fallback transport that costs a `/reload` per step, if pixels or slots can't work |

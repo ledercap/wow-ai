@@ -4,6 +4,26 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Added
+
+- Model and effort per chat. A row of chips above the input box shows the chat's **Agent**, **Model**, **Effort** and **Folder**; click one to change it (a value the chat chose itself is gold, one it takes from the bridge is plain). `/wow-ai model <name>` and `/wow-ai effort <low|medium|high|xhigh|max>` do the same. They ride on each message as `model=` / `effort=` flags and go over `agents.<id>.model` / `effort` in `config.json` for that run: Claude gets `--model` and `--effort`, Codex `-m` and `model_reasoning_effort`. A new chat starts with the settings of the chat you were in, and every reply is labelled with the agent, model and effort that wrote it (the model is the one Claude reports, not just the one asked for).
+- A real **Stop**. `/wow-ai stop`, the Stop button under the input box, or Stop on a board row sends a stop record; the bridge kills that agent run (process tree and all), records it as stopped and lets the next queued message in. `/wow-ai cancel` is now the same thing; it used to stop waiting while the agent kept running. An addon talking to an older bridge only stops waiting, as before.
+- The agents board (`/wow-ai board`, or the **Agents** chip): one row per chat with its status, what it runs on, running time and last action, with **Open** and **Stop**. Clicking a row aims the input box at that chat, so a message can be sent to any agent without leaving the board.
+- Chat rows in the left panel have a status dot (idle, sending, working, queued, new reply, error, stopped) and a tooltip with the details.
+- The bridge restarts itself when `bridge.js`, `agents.js`, `protocol.js` or `config.json` changes and no agent is running or queued (`selfRestart: false` turns it off). A changed file that does not parse is left alone, so a broken edit cannot take a working bridge down. `supervisor.js` restarts at once on that exit code.
+- A settings panel behind the gear in the window's corner: sliders for background opacity (now from glass to solid), window size and text size, switches for markdown, collapsing in combat, stepping aside for NPC panels, the game context and the long chat box, and what the game chat shows of each reply.
+- `tests/live_bridge_test.js` runs the real bridge against a fake agent: queueing, Stop, model/effort on the command line and the self-restart.
+
+### Changed
+
+- A new look in the player's faction colours: Blizzard's dialog frame and header plate around see-through surfaces, blood red for the Horde and blue for the Alliance, the faction crest in the header and faintly behind the transcript, rounded message bubbles with your own messages set to the right, quest-log glows for the selected chat.
+- A run that hits `timeoutMs` says so, and that its session is kept, instead of "exited with code 1".
+
+### Fixed
+
+- With `maxParallel` agents running, one more message was never acknowledged: the game kept showing the strip and handed the message back after about two minutes. Queued messages are now acknowledged and reported as `queued`, in the status line, the chat's dot and the board.
+- Acknowledgement files were never emptied again, so after 200 messages the game could take a stale one for its own. The bridge now empties the ones just ahead of each acknowledgement.
+
 ## [0.5.0] - 2026-11-04
 
 ### Added

@@ -361,3 +361,19 @@ test('resolveCommand: a configured script runs with this node, an npm .cmd shim 
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('model and effort: Claude takes --effort, Codex its own reasoning setting, and the game is told what each agent offers', () => {
+  const args = A.AGENTS.claude.args({ cfg: { model: 'fable', effort: 'high', extraArgs: ['--add-dir', 'C:\\other'] }, resume: '', system: '', cwd: 'x' });
+  assert.deepEqual(args.slice(-6), ['--model', 'fable', '--effort', 'high', '--add-dir', 'C:\\other']);
+  assert.ok(!A.AGENTS.claude.args({ cfg: { effort: 'bogus' }, resume: '', system: '', cwd: 'x' }).includes('--effort'));
+  const codex = A.AGENTS.codex.args({ cfg: { effort: 'max' }, resume: '', cwd: 'x' });
+  assert.deepEqual(codex.slice(0, 2), ['-c', 'model_reasoning_effort=high'], 'levels above Codex\'s scale run as high');
+  assert.ok(!A.AGENTS.grok.args({ cfg: { effort: 'high' }, resume: '', cwd: 'x', system: '', promptFile: 'f' }).join(' ').includes('effort'));
+  const info = A.agentInfo({ agents: { claude: { model: 'fable', effort: 'high' }, codex: { models: ['gpt-5-codex', '--bad'] } } });
+  assert.deepEqual(info.claude, { model: 'fable', effort: 'high', models: ['fable', 'opus', 'sonnet', 'haiku'], efforts: ['low', 'medium', 'high', 'xhigh', 'max'] });
+  assert.deepEqual(info.codex.models, ['gpt-5-codex'], 'config.json can replace the list; junk is dropped');
+  assert.deepEqual(info.grok.efforts, []);
+  // Claude says which model it is actually running on.
+  const r = A.claudeParser().feed({ type: 'system', subtype: 'init', session_id: 's', model: 'claude-fable-5-2' });
+  assert.equal(r.model, 'claude-fable-5-2');
+});

@@ -805,3 +805,206 @@ test('/r is left to the game unless asked for: Blizzard\'s chat box is not patch
   vm.run('SlashCmdList.WOWAI("rkey on")');
   assert.equal(vm.evaluate('ChatFrame1EditBox.ProcessChatType == ORIG'), 'false', 'opt-in installs the hook');
 });
+
+// A slot from a bridge that speaks protocol 2: Stop, model and effort.
+const slotV2 = replies => `{ now = time(), cwd = "", v = 2, agent = "claude", agents = { "claude", "codex", "grok" }, parallel = { max = 4, running = 0, queued = 0 }, info = { claude = { model = "fable", effort = "high", models = { "fable", "opus" }, efforts = { "low", "medium", "high", "xhigh", "max" } }, codex = { model = "", effort = "", models = {}, efforts = { "low", "medium", "high" } }, grok = { model = "", effort = "", models = {}, efforts = {} } }, replies = { ${replies || ''} } }`;
+function connectV2(vm) {
+  vm.run('STUB.RunTimers()');
+  nextSlot(vm, slotV2());
+  vm.run('STUB.now = STUB.now + 6; STUB.Tick()');
+  assert.equal(vm.evaluate('WoWAI.IsConnected()'), 'true');
+}
+const lastText = vm => vm.evaluate('WoWAIDB.chats[1].history[#WoWAIDB.chats[1].history].text');
+
+test('model and effort per chat: chips show them, messages carry them, replies are labelled, new chats inherit', () => {
+  const vm = newVM();
+  login(vm);
+  connectV2(vm);
+  vm.run('WoWAI.Toggle(true)');
+  const chip = k => vm.evaluate(`WoWAIFrame and WoWAI_TestChip("${k}")`);
+  vm.run('function WoWAI_TestChip(k) for _, f in ipairs(STUB.frames) do if f.label and f.label.text and f.label.text:find(k, 1, true) then return f.label.text end end end');
+  // With nothing of its own the chat shows the bridge's defaults and sends no flags.
+  assert.ok(chip('Model').includes('fable'), 'the Model chip shows the bridge default');
+  assert.ok(chip('Effort').includes('high'));
+  vm.run('WoWAI.Send("plain")');
+  assert.equal(stripRecords(vm).find(r => r.text === 'plain').flags, '');
+  vm.run('SlashCmdList.WOWAI("stop")');
+  // /ai model and /ai effort set the chat's own.
+  vm.run('SlashCmdList.WOWAI("model opus")');
+  assert.equal(vm.evaluate('WoWAIDB.chats[1].model'), 'opus');
+  assert.ok(lastText(vm).includes('model set to opus'));
+  vm.run('SlashCmdList.WOWAI("effort max")');
+  assert.equal(vm.evaluate('WoWAIDB.chats[1].effort'), 'max');
+  assert.ok(chip('Model').includes('opus') && chip('Effort').includes('max'));
+  vm.run('WoWAI.Send("think hard")');
+  const rec = stripRecords(vm).find(r => r.text === 'think hard');
+  assert.equal(rec.flags, 'model=opus;effort=max');
+  assert.equal(vm.evaluate('WoWAIDB.outbox.model'), 'opus');
+  assert.equal(vm.evaluate('WoWAIDB.outbox.effort'), 'max');
+  vm.run('WoWAI.Resend()');
+  assert.equal(stripRecords(vm).find(r => r.text === 'think hard').flags, 'model=opus;effort=max', 'Resend keeps them');
+  // The reply says what actually wrote it, and the bubble label shows that.
+  const chatId = vm.evaluate('WoWAIDB.chats[1].id');
+  const id = vm.num('WoWAIDB.chats[1].pendingId');
+  nextSlot(vm, slotV2(`{ chat = "${chatId}", id = ${id}, status = "done", text = "done thinking", agent = "claude", model = "claude-opus-5-5", effort = "max" }`));
+  vm.run('STUB.now = STUB.now + 6; STUB.Tick()');
+  assert.equal(vm.evaluate('WoWAIDB.chats[1].history[#WoWAIDB.chats[1].history].model'), 'claude-opus-5-5');
+  assert.ok(vm.evaluate('table.concat(STUB.texts, "\\n")').includes('opus-5-5 · max'), 'the reply is labelled with model and effort');
+  // Junk is refused; a free-text message that starts with "model" is still a message.
+  vm.run('SlashCmdList.WOWAI("model --danger")');
+  assert.equal(vm.evaluate('WoWAIDB.chats[1].model'), 'opus');
+  vm.run('SlashCmdList.WOWAI("effort ludicrous speed")');
+  assert.equal(vm.evaluate('WoWAIDB.chats[1].effort'), 'max');
+  assert.ok(stripRecords(vm).find(r => r.text === 'effort ludicrous speed'), 'sent as a message');
+  vm.run('SlashCmdList.WOWAI("stop")');
+  // A new chat starts with the current chat's settings; default goes back to the bridge's.
+  vm.run('WoWAI.NewChat("Second")');
+  assert.equal(vm.evaluate('WoWAIDB.chats[2].model'), 'opus');
+  assert.equal(vm.evaluate('WoWAIDB.chats[2].effort'), 'max');
+  vm.run('SlashCmdList.WOWAI("model default"); SlashCmdList.WOWAI("effort default")');
+  assert.equal(vm.evaluate('WoWAIDB.chats[2].model'), '');
+  assert.equal(vm.evaluate('WoWAIDB.chats[2].effort'), '');
+  // The chip lists: picking an entry sets it without a note in the transcript.
+  vm.run('WoWAI.SwitchChat(WoWAIDB.chats[1].id)');
+  const before = vm.num('#WoWAIDB.chats[1].history');
+  vm.run('for _, f in ipairs(STUB.frames) do if f.label and f.label.text and f.label.text:find("Model", 1, true) and f.scripts.OnClick then f.scripts.OnClick(f) end end');
+  assert.equal(vm.evaluate('WoWAIPickMenu.shown'), 'true');
+  assert.equal(vm.evaluate('WoWAIPickMenu.count'), '4', 'Default, the two models the bridge listed, Other...');
+  vm.run('WoWAIPickMenu.items[2].scripts.OnClick(WoWAIPickMenu.items[2])'); // fable
+  assert.equal(vm.evaluate('WoWAIDB.chats[1].model'), 'fable');
+  assert.equal(vm.evaluate('WoWAIPickMenu.shown'), 'false');
+  assert.equal(vm.num('#WoWAIDB.chats[1].history'), before, 'a chip pick leaves no note');
+});
+
+test('Stop ends the run on a bridge that knows how; an older bridge is only told nothing', () => {
+  const vm = newVM();
+  login(vm);
+  connectV2(vm);
+  vm.run('WoWAI.Send("long job")');
+  const chatId = vm.evaluate('WoWAIDB.chats[1].id');
+  const id = vm.num('WoWAIDB.chats[1].pendingId');
+  vm.run('SlashCmdList.WOWAI("stop")');
+  assert.equal(vm.evaluate('WoWAIDB.chats[1].pendingId'), null, 'the chat is free at once');
+  const recs = stripRecords(vm);
+  const stop = recs.find(r => r.flags === 'x');
+  assert.ok(stop, 'a stop record is on the strip');
+  assert.equal(stop.chat, chatId);
+  assert.equal(stop.text, String(id), 'it names the message to stop');
+  assert.ok(!recs.find(r => r.text === 'long job'), 'the message itself is withdrawn');
+  assert.ok(lastText(vm).includes('Stopped #' + id));
+  // An unanswered stop is retried like any record, then dropped quietly: there is nothing to hand back.
+  vm.run('for i = 1, 70 do STUB.now = STUB.now + 2; STUB.Tick() end');
+  assert.equal(stripRecords(vm).filter(r => r.flags === 'x').length, 0);
+  assert.ok(!lastText(vm).includes('did not pick that message up'));
+  // "stop the music" is a message, not the command.
+  vm.run('SlashCmdList.WOWAI("stop the music")');
+  assert.ok(stripRecords(vm).find(r => r.text === 'stop the music'));
+
+  // An older bridge (no version in its slots) would run a stop record as a prompt: it gets none.
+  const old = newVM();
+  login(old);
+  connect(old);
+  old.run('WoWAI.Send("long job")');
+  old.run('SlashCmdList.WOWAI("stop")');
+  assert.equal(old.evaluate('WoWAIDB.chats[1].pendingId'), null);
+  assert.equal(stripRecords(old).filter(r => r.flags === 'x').length, 0);
+  assert.ok(old.evaluate('WoWAIDB.chats[1].history[#WoWAIDB.chats[1].history].text').includes('Gave up waiting'));
+});
+
+test('a queued message is shown as queued, then as working, and is never handed back', () => {
+  const vm = newVM();
+  login(vm);
+  connectV2(vm);
+  vm.run('WoWAI.Toggle(true); WoWAI.Send("fifth job")');
+  const chatId = vm.evaluate('WoWAIDB.chats[1].id');
+  const id = vm.num('WoWAIDB.chats[1].pendingId');
+  nextSlot(vm, slotV2(`{ chat = "${chatId}", id = ${id}, status = "queued", text = "queued: 4 agents are running (the limit is 4). It starts as soon as one finishes." }`));
+  vm.run('STUB.now = STUB.now + 6; STUB.Tick()');
+  assert.equal(vm.evaluate('WoWAIDB.chats[1].queued'), 'true');
+  assert.equal(vm.num('WoWAIDB.chats[1].pendingId'), id, 'still waiting');
+  assert.ok(vm.evaluate('WoWAIFrame and table.concat(STUB.texts, "\\n")').includes('is queued on the bridge'), 'the status line says queued');
+  assert.equal(stripRecords(vm).filter(r => r.text === 'fifth job').length, 0, 'a slot record for it counts as the acknowledgement');
+  // Long after the old hand-back time, it is still waiting its turn.
+  vm.run('for i = 1, 80 do STUB.now = STUB.now + 2; STUB.Tick() end');
+  assert.equal(vm.num('WoWAIDB.chats[1].pendingId'), id);
+  nextSlot(vm, slotV2(`{ chat = "${chatId}", id = ${id}, status = "working", text = "read bridge.js" }`));
+  vm.run('STUB.now = STUB.now + 61; STUB.Tick()');
+  assert.equal(vm.evaluate('WoWAIDB.chats[1].queued'), null);
+  assert.equal(vm.evaluate('WoWAIDB.chats[1].progress'), 'read bridge.js');
+});
+
+test('the agents board lists every chat with its state; a row selects the chat to send to, Open and Stop act on it', () => {
+  const vm = newVM();
+  login(vm);
+  connectV2(vm);
+  vm.run('WoWAI.Toggle(true); WoWAI.Send("first task"); WoWAI.NewChat("Second")');
+  const first = vm.evaluate('WoWAIDB.chats[1].id');
+  const second = vm.evaluate('WoWAIDB.chats[2].id');
+  vm.run('SlashCmdList.WOWAI("board")');
+  assert.equal(vm.evaluate('WoWAIDB.settings.board'), 'true');
+  vm.run('BOARD = {}; for _, f in ipairs(STUB.frames) do if f.chatId and f.stop and f.open then BOARD[#BOARD + 1] = f end end');
+  assert.equal(vm.num('#BOARD'), 2, 'one row per chat');
+  assert.equal(vm.evaluate('BOARD[1].key'), 'sending');
+  assert.equal(vm.evaluate('BOARD[2].key'), 'idle');
+  assert.ok(vm.evaluate('BOARD[1].name.text').includes('First task'));
+  assert.ok(vm.evaluate('BOARD[1].name.text').includes('Claude · fable · high'), 'what it runs on');
+  assert.equal(vm.evaluate('BOARD[1].stop.shown'), 'true');
+  assert.equal(vm.evaluate('BOARD[2].stop.shown'), 'false', 'nothing to stop on an idle chat');
+  // The bridge reports progress: the row shows the agent's last action.
+  const id = vm.num('WoWAIDB.chats[1].pendingId');
+  nextSlot(vm, slotV2(`{ chat = "${first}", id = ${id}, status = "working", text = "read a.lua\\nedit b.lua" }`));
+  vm.run('STUB.now = STUB.now + 6; STUB.Tick()');
+  assert.equal(vm.evaluate('BOARD[1].key'), 'working');
+  assert.equal(vm.evaluate('BOARD[1].last.text'), 'edit b.lua');
+  assert.ok(vm.evaluate('BOARD[1].state.text').startsWith('working'));
+  // Clicking a row aims the input box at that chat without leaving the board.
+  assert.equal(vm.evaluate('WoWAIDB.activeChat'), second);
+  vm.run('BOARD[1].scripts.OnClick(BOARD[1])');
+  assert.equal(vm.evaluate('WoWAIDB.activeChat'), first);
+  assert.equal(vm.evaluate('WoWAIDB.settings.board'), 'true');
+  assert.equal(vm.evaluate('STUB.focus == WoWAIInput'), 'true', 'ready to type');
+  vm.run('BOARD[2].scripts.OnClick(BOARD[2]); WoWAIInput:SetText("second task"); WoWAI.SendFromInput()');
+  assert.equal(stripRecords(vm).find(r => r.text === 'second task').chat, second, 'dispatched to the row\'s chat');
+  // Stop on a row stops that chat, not the active one.
+  vm.run('BOARD[1].stop.scripts.OnClick(BOARD[1].stop)');
+  assert.equal(vm.evaluate('WoWAIDB.chats[1].pendingId'), null);
+  assert.ok(vm.evaluate('WoWAIDB.chats[2].pendingId') !== null);
+  assert.equal(stripRecords(vm).find(r => r.flags === 'x').chat, first);
+  vm.run('STUB.Tick()');
+  assert.equal(vm.evaluate('BOARD[1].key'), 'stopped');
+  // Open leaves the board for that chat's transcript.
+  vm.run('BOARD[1].open.scripts.OnClick(BOARD[1].open)');
+  assert.equal(vm.evaluate('WoWAIDB.settings.board'), 'false');
+  assert.equal(vm.evaluate('WoWAIDB.activeChat'), first);
+  assert.equal(vm.evaluate('BOARD[1].shown'), 'false');
+});
+
+test('the gear opens a settings panel: sliders and switches change the settings they show', () => {
+  const vm = newVM();
+  login(vm);
+  vm.run('WoWAI.Toggle(true)');
+  assert.equal(vm.evaluate('WoWAISettings.shown'), 'false');
+  vm.run('for _, f in ipairs(STUB.frames) do if f.scripts.OnClick and f.parent == WoWAIFrame and f.width == 18 then GEAR = f end end; GEAR.scripts.OnClick(GEAR)');
+  assert.equal(vm.evaluate('WoWAISettings.shown'), 'true');
+  // Opacity applies as the slider moves; the window size waits for the mouse to let go.
+  vm.run('local sl = WoWAISettings.opacity; sl.scripts.OnValueChanged(sl, 0.6)');
+  assert.equal(vm.num('WoWAIDB.settings.alpha'), 0.6);
+  vm.run('local sl = WoWAISettings.scale; sl.scripts.OnValueChanged(sl, 1.2)');
+  assert.equal(vm.evaluate('WoWAIDB.settings.scale'), null, 'not while dragging');
+  vm.run('local sl = WoWAISettings.scale; sl.scripts.OnMouseUp(sl)');
+  assert.ok(Math.abs(vm.num('WoWAIDB.settings.scale') - 1.2) < 1e-9);
+  vm.run('local sl = WoWAISettings.font; sl.scripts.OnValueChanged(sl, 16)');
+  assert.equal(vm.num('WoWAIDB.settings.fontSize'), 16);
+  // Switches flip the setting behind them.
+  assert.equal(vm.evaluate('WoWAIDB.settings.combatHide'), 'true');
+  vm.run('local c = WoWAISettings.checks.combat; c.scripts.OnClick(c)');
+  assert.equal(vm.evaluate('WoWAIDB.settings.combatHide'), 'false');
+  vm.run('local c = WoWAISettings.checks.markdown; c.scripts.OnClick(c)');
+  assert.equal(vm.evaluate('WoWAIDB.settings.markdown'), 'false');
+  // The game-chat button steps through the echo modes.
+  assert.equal(vm.evaluate('WoWAIDB.settings.echo'), 'summary');
+  vm.run('WoWAISettings.echo.scripts.OnClick(WoWAISettings.echo)');
+  assert.equal(vm.evaluate('WoWAIDB.settings.echo'), 'full');
+  vm.run('WoWAI.ToggleSettings()');
+  assert.equal(vm.evaluate('WoWAISettings.shown'), 'false');
+});

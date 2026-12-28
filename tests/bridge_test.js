@@ -13,7 +13,7 @@ test('luaStr escapes everything Lua 5.1 needs', () => {
 });
 
 test('parseFlags reads new-session, hello, forget, context, agent and allow lists', () => {
-  const none = { newSession: false, hello: false, forget: false, context: false, allow: [], agent: '' };
+  const none = { newSession: false, hello: false, forget: false, stop: false, context: false, allow: [], agent: '', model: '', effort: '' };
   assert.deepEqual(P.parseFlags(''), none);
   assert.deepEqual(P.parseFlags('n'), { ...none, newSession: true });
   assert.deepEqual(P.parseFlags('h'), { ...none, hello: true });
@@ -28,7 +28,7 @@ test('jobsFromStrip parses the current record format and keeps separators inside
   const rec = ['sess', 'chat1', '12', 'realms', 'allow=WebSearch', 'My chat', 'hello\x1Fworld'].join('\x1F');
   const jobs = P.jobsFromStrip(12, rec);
   assert.equal(jobs.length, 1);
-  assert.deepEqual(jobs[0], { session: 'sess', chat: 'chat1', id: 12, cwd: 'realms', newSession: false, hello: false, forget: false, context: false, allow: ['WebSearch'], agent: '', name: 'My chat', text: 'hello\x1Fworld', via: 'pixel' });
+  assert.deepEqual(jobs[0], { session: 'sess', chat: 'chat1', id: 12, cwd: 'realms', newSession: false, hello: false, forget: false, stop: false, context: false, allow: ['WebSearch'], agent: '', model: '', effort: '', name: 'My chat', text: 'hello\x1Fworld', via: 'pixel' });
   // A chat that picked its own agent says so in the flags.
   const codex = P.jobsFromStrip(13, ['sess', 'chat1', '13', '', 'agent=codex', 'My chat', 'hi'].join('\x1F'))[0];
   assert.equal(codex.agent, 'codex');
@@ -195,4 +195,35 @@ test('slotNumber wraps and SILENT_WAV is a valid RIFF header', () => {
   assert.equal(P.chatKey({ session: 's', chat: 'c' }), 's:c');
   assert.equal(P.sessKey({ session: 's', chat: 'c' }), 'chat:c');
   assert.equal(P.sessKey({ session: 's', chat: '' }), 's:default');
+});
+
+test('a chat\'s model and effort ride on the flags, cleaned for the command line; "x" is a stop', () => {
+  const f = P.parseFlags('agent=claude;model=claude-opus-5-5[1m];effort=XHigh');
+  assert.equal(f.model, 'claude-opus-5-5[1m]');
+  assert.equal(f.effort, 'xhigh');
+  // Nothing that could be read as a flag or break the command line gets through.
+  assert.equal(P.parseFlags('model=--dangerously-skip-permissions').model, '');
+  assert.equal(P.parseFlags('model=a b').model, '');
+  assert.equal(P.parseFlags('effort=ludicrous').effort, '');
+  const stop = P.jobsFromStrip(20, ['sess', 'chat1', '20', '', 'x', 'My chat', '19'].join('\x1F'))[0];
+  assert.equal(stop.stop, true);
+  assert.equal(stop.text, '19', 'the text names the message to stop');
+  // The reload path carries them in the outbox.
+  const job = P.parseOutbox('WoWAIDB = {\n["outbox"] = {\n["id"] = 4,\n["text"] = "6869",\n["cwd"] = "",\n["model"] = "fable",\n["effort"] = "high",\n},\n}');
+  assert.equal(job.model, 'fable');
+  assert.equal(job.effort, 'high');
+});
+
+test('the slot file announces the protocol version, how busy the bridge is and what each agent runs on', () => {
+  const lua = P.luaTable('WoWAI_SlotData', [{ chat: 'c', id: 3, status: 'queued', text: 'queued: 4 agents are running', model: 'fable', effort: 'high' }], {
+    v: P.PROTOCOL_VERSION, parallel: { max: 4, running: 4, queued: 1 },
+    info: { claude: { model: 'fable', effort: 'high', models: ['fable', 'opus'], efforts: P.EFFORTS }, grok: { model: '', effort: '', models: [], efforts: [] } },
+  });
+  assert.ok(lua.includes('\tv = 2,'));
+  assert.ok(lua.includes('parallel = { max = 4, running = 4, queued = 1 },'));
+  assert.ok(lua.includes('["claude"] = { model = "fable", effort = "high", models = { "fable", "opus" }, efforts = { "low", "medium", "high", "xhigh", "max" } },'));
+  assert.ok(lua.includes('status = "queued"'));
+  assert.ok(lua.includes('model = "fable",') && lua.includes('effort = "high",'));
+  // An older caller that passes none of it gets the file it always got.
+  assert.ok(!P.luaTable('X', []).includes('info ='));
 });

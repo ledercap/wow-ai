@@ -25,6 +25,7 @@
     "claude": {
       "path": "",
       "model": "",
+      "effort": "",
       "permissionMode": "acceptEdits",
       "allowedTools": [
         "WebSearch",
@@ -45,6 +46,7 @@
     "codex": {
       "path": "",
       "model": "",
+      "effort": "",
       "permissionMode": "acceptEdits",
       "networkAccess": false,
       "extraArgs": []
@@ -86,5 +88,6 @@
   "primerFile": "docs/WOW-ADDON-PRIMER.md",
   "pollMs": 750,
   "progressWriteMs": 3000,
-  "timeoutMs": 1800000
+  "timeoutMs": 1800000,
+  "selfRestart": true
 }

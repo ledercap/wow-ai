@@ -15,7 +15,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { describeToolUse, ruleFor, baseName } = require('./protocol');
+const { describeToolUse, ruleFor, baseName, EFFORTS, cleanModel, cleanEffort } = require('./protocol');
 
 const PROGRESS_CHARS = 140;
 
@@ -40,7 +40,8 @@ function shellInner(cmd) {
 // A fresh accumulator for one parsed line. progress: lines for the working
 // bubble; session: the agent's session id, for the next run's resume; denied:
 // allowlist rules (Claude syntax) the run was refused; notes: text the bridge
-// appends to the reply; done: the reply itself, once the run has produced it.
+// appends to the reply; done: the reply itself, once the run has produced it;
+// model: the model the agent says it is running on, where it reports one.
 function empty() { return { progress: [], denied: [], notes: [] }; }
 
 // ---------------------------------------------------------------------------
@@ -65,6 +66,7 @@ function claudeParser() {
     feed(ev) {
       const out = empty();
       if (ev.session_id) out.session = ev.session_id;
+      if (ev.type === 'system' && ev.subtype === 'init' && typeof ev.model === 'string' && ev.model) out.model = ev.model;
       if (ev.type === 'assistant' && ev.message && Array.isArray(ev.message.content)) {
         for (const block of ev.message.content) {
           if (block.type === 'tool_use') out.progress.push(describeToolUse(block));
@@ -346,6 +348,9 @@ const AGENTS = {
     install: 'https://claude.com/claude-code, then run `claude` once and log in',
     windowsPaths: () => [path.join(os.homedir(), '.local', 'bin', 'claude.exe')],
     posixPaths: () => [path.join(os.homedir(), '.local', 'bin', 'claude')],
+    // What the Model and Effort chips offer in game (any other name can be typed).
+    models: ['fable', 'opus', 'sonnet', 'haiku'],
+    efforts: EFFORTS,
     args({ cfg, resume, system }) {
       const a = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', cfg.permissionMode || 'acceptEdits'];
       const rules = Array.isArray(cfg.allowedTools) ? cfg.allowedTools.filter(Boolean) : [];
@@ -353,6 +358,7 @@ const AGENTS = {
       const denied = Array.isArray(cfg.deniedTools) ? cfg.deniedTools.filter(Boolean) : [];
       if (denied.length) a.push('--disallowedTools', ...denied);
       if (cfg.model) a.push('--model', cfg.model);
+      if (cleanEffort(cfg.effort)) a.push('--effort', cleanEffort(cfg.effort));
       if (resume) a.push('--resume', resume);
       if (system) a.push('--append-system-prompt', system);
       return a.concat(Array.isArray(cfg.extraArgs) ? cfg.extraArgs : []);
@@ -372,9 +378,14 @@ const AGENTS = {
     posixPaths: () => [],
     envPath: 'CODEX_BIN',
     npmPackage: '@openai/codex',
+    models: [],
+    efforts: ['low', 'medium', 'high'],
     args({ cfg, resume, cwd, images }) {
       const a = [];
       if (cfg.networkAccess) a.push('-c', 'sandbox_workspace_write.network_access=true');
+      // Codex's own scale stops at high; the levels above it run as high.
+      const effort = cleanEffort(cfg.effort);
+      if (effort) a.push('-c', `model_reasoning_effort=${['xhigh', 'max'].includes(effort) ? 'high' : effort}`);
       a.push('exec', '--json', '--skip-git-repo-check', '-C', cwd);
       const mode = cfg.permissionMode || 'acceptEdits';
       if (mode === 'bypassPermissions') a.push('--dangerously-bypass-approvals-and-sandbox');
@@ -488,6 +499,25 @@ function normalizeAgent(id) {
   return AGENTS[s] ? s : null;
 }
 
+// What every agent runs on unless a chat picks otherwise, and what the game's
+// Model / Effort chips can offer for it. config.json may replace the lists
+// (agents.<id>.models, agents.<id>.efforts); an agent without efforts has no
+// effort setting the bridge can pass on.
+function agentInfo(cfg) {
+  const out = {};
+  for (const id of agentIds()) {
+    const own = agentConfig(cfg, id);
+    const list = (v, fallback) => (Array.isArray(v) ? v : fallback || []).map(String).filter(Boolean).slice(0, 12);
+    out[id] = {
+      model: cleanModel(own.model),
+      effort: cleanEffort(own.effort),
+      models: list(own.models, AGENTS[id].models).map(cleanModel).filter(Boolean),
+      efforts: list(own.efforts, AGENTS[id].efforts).map(cleanEffort).filter(Boolean),
+    };
+  }
+  return out;
+}
+
 function displayName(id) {
   const a = AGENTS[String(id || '').toLowerCase()];
   return a ? a.name : String(id || 'AI');
@@ -598,7 +628,7 @@ function resolveCommand(id, cfg = {}) {
 }
 
 module.exports = {
-  AGENTS, DEFAULT_AGENT, agentIds, normalizeAgent, displayName, agentConfig,
+  AGENTS, DEFAULT_AGENT, agentIds, normalizeAgent, displayName, agentConfig, agentInfo,
   grokRules, snippet, contextBlock,
   claudeParser, codexParser, grokParser, agyParser, hermesParser, codexItemLine, grokCall, grokRefusal, shellInner,
   resolveCommand, unwrapShim, nativeNextTo,
