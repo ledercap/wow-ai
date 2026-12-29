@@ -1396,3 +1396,19 @@ test('settings name who made this; a chat row shows its trash can only under the
   vm.run('ROW.scripts.OnEnter(ROW)');
   assert.equal(vm.evaluate('ROW.del.shown'), 'true');
 });
+
+test('the i beside the gear opens About: the author and their addons, one corner panel at a time', () => {
+  const vm = newVM();
+  login(vm);
+  vm.run('WoWAI.Toggle(true)');
+  assert.equal(vm.evaluate('WoWAIAbout.shown'), 'false');
+  vm.run('WoWAI.ToggleSettings()');
+  vm.run('WoWAI.ToggleAbout()');
+  assert.equal(vm.evaluate('WoWAIAbout.shown'), 'true');
+  assert.equal(vm.evaluate('WoWAISettings.shown'), 'false', 'opening About closes Settings');
+  assert.match(vm.evaluate('WoWAIAbout.by.text'), /Hadrian Maarlowe/);
+  assert.equal(vm.num('#WoWAIAbout.entries'), 2);
+  assert.equal(vm.evaluate('WoWAIAbout.entries[2].box.text'), 'github.com/ledercap/wow-wp', 'an address to copy for each addon');
+  vm.run('WoWAI.ToggleSettings()');
+  assert.equal(vm.evaluate('WoWAIAbout.shown'), 'false', 'and the other way round');
+});

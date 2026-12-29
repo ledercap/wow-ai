@@ -3334,7 +3334,7 @@ local function BuildUI()
 
 	local status = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	status:SetPoint("TOPLEFT", f, "TOPLEFT", 52, -40)
-	status:SetPoint("RIGHT", f, "RIGHT", -92, 0)
+	status:SetPoint("RIGHT", f, "RIGHT", -122, 0)
 	status:SetJustifyH("LEFT")
 	ui.status = status
 
@@ -3381,6 +3381,22 @@ local function BuildUI()
 	gear:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	ui.gear = gear
 	WoWAI.BuildSettings(f, gear)
+	-- About: the "i" beside the gear says who made this and what else they make.
+	local info = CreateFrame("Button", nil, f)
+	info:SetSize(22, 22)
+	info:SetPoint("RIGHT", gear, "LEFT", -8, 0)
+	info:SetNormalTexture("Interface\\FriendsFrame\\InformationIcon")
+	info:SetHighlightTexture("Interface\\FriendsFrame\\InformationIcon", "ADD")
+	info:SetScript("OnClick", function() WoWAI.ToggleAbout() end)
+	info:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_BOTTOMRIGHT")
+		GameTooltip:SetText("About WoW AI")
+		GameTooltip:AddLine("Who made this, and the other addons by the same author.", 0.8, 0.8, 0.8, true)
+		GameTooltip:Show()
+	end)
+	info:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	ui.info = info
+	WoWAI.BuildAbout(f, gear)
 	mini:SetScript("OnClick", function() WoWAI.Minimize(true) end)
 	mini:SetScript("OnEnter", function(self)
 		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
@@ -4121,7 +4137,118 @@ function WoWAI.ToggleSettings(show)
 	if not p then return end
 	if show == nil then show = not p:IsShown() end
 	if show then p.Refresh() end
+	if show and ui.about then ui.about:Hide() end -- one corner panel at a time
 	p:SetShown(show)
+end
+
+-- Everything by the same author, shown on the About panel of each of them.
+-- One line here adds an addon to the list.
+WoWAI.ABOUT = {
+	author = "Hadrian Maarlowe",
+	line = "Horde warrior of <Blood n Honor>. I build addons for WoW: Forever. Ideas and bug reports are welcome: whisper or mail me in game.",
+	addons = {
+		{ name = "WoW AI", folder = "WoWAI", command = "/ai", url = "github.com/ledercap/wow-ai",
+		  blurb = "Talk to Claude and other coding agents from inside the game: ask about your character, make macros, build addons." },
+		{ name = "Warpath", folder = "Warpath", command = "/wp", url = "github.com/ledercap/wow-wp",
+		  blurb = "PvP rank and gear guide: what to buy and in what order, caps, battleground maps, reputation plans." },
+	},
+}
+
+function WoWAI.ToggleAbout(show)
+	local p = ui.about
+	if not p then return end
+	if show == nil then show = not p:IsShown() end
+	if show and ui.settings then ui.settings:Hide() end
+	p:SetShown(show)
+end
+
+-- The "i" in the window's corner opens this: the author, and each of their
+-- addons with whether it is installed and an address to copy (links cannot be
+-- clicked in the game).
+function WoWAI.BuildAbout(f, gear)
+	local A = WoWAI.ABOUT
+	local W = 280
+	local p = CreateFrame("Frame", "WoWAIAbout", f, "BackdropTemplate")
+	p:SetFrameStrata("DIALOG")
+	p:SetPoint("TOPRIGHT", gear, "BOTTOMRIGHT", 30, -10)
+	Skin(p, "window", 1, "frame", 16)
+	p:SetToplevel(true)
+	p:SetFrameLevel((f:GetFrameLevel() or 0) + 60)
+	local solid = p:CreateTexture(nil, "BACKGROUND", nil, -8)
+	solid:SetPoint("TOPLEFT", p, "TOPLEFT", 4, -4)
+	solid:SetPoint("BOTTOMRIGHT", p, "BOTTOMRIGHT", -4, 4)
+	solid:SetColorTexture(0.05, 0.035, 0.035, 1)
+	p:EnableMouse(true)
+	p:Hide()
+	ui.about = p
+
+	local head = p:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	head:SetPoint("TOPLEFT", p, "TOPLEFT", 16, -14)
+	head:SetText("About")
+	local close = CreateFrame("Button", nil, p, "UIPanelCloseButton")
+	close:SetSize(24, 24)
+	close:SetPoint("TOPRIGHT", p, "TOPRIGHT", -4, -4)
+	close:SetScript("OnClick", function() p:Hide() end)
+	local crest = p:CreateTexture(nil, "ARTWORK")
+	crest:SetSize(34, 34)
+	crest:SetPoint("TOPRIGHT", p, "TOPRIGHT", -18, -34)
+	crest:SetTexture(THEME.crest)
+	crest:SetTexCoord(0.02, 0.62, 0.02, 0.62)
+
+	local y = 40
+	local function Text(template, str, gap)
+		local fs = p:CreateFontString(nil, "OVERLAY", template)
+		fs:SetPoint("TOPLEFT", p, "TOPLEFT", 16, -y)
+		fs:SetWidth(W - 32)
+		fs:SetJustifyH("LEFT")
+		fs:SetWordWrap(true)
+		fs:SetText(str)
+		y = y + math.max(fs:GetStringHeight() or 0, 12) + (gap or 6)
+		return fs
+	end
+	local getMeta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+	local isLoaded = (C_AddOns and C_AddOns.IsAddOnLoaded) or IsAddOnLoaded
+	p.title = Text("GameFontNormalLarge", "WoW AI |cff999999" .. ((getMeta and getMeta("WoWAI", "Version")) or "") .. "|r", 2)
+	p.by = Text("GameFontHighlightSmall", "by |cffffd100" .. A.author .. "|r, built on wow-ai by chelinho139", 8)
+	p.line = Text("GameFontDisableSmall", A.line, 10)
+	local rule = p:CreateTexture(nil, "ARTWORK")
+	rule:SetPoint("TOPLEFT", p, "TOPLEFT", 16, -y)
+	rule:SetSize(W - 32, 1)
+	rule:SetColorTexture(THEME.gold[1], THEME.gold[2], THEME.gold[3], 0.3)
+	y = y + 10
+	Text("GameFontNormalSmall", "ADDONS BY " .. A.author:upper(), 8)
+
+	p.entries = {}
+	for _, a in ipairs(A.addons) do
+		local here = isLoaded and isLoaded(a.folder)
+		local name = Text("GameFontHighlight", a.name .. "  " .. (here and ("|cff40ff40installed|r  |cff999999" .. a.command .. "|r") or "|cff999999not installed|r"), 2)
+		Text("GameFontDisableSmall", a.blurb, 4)
+		local box = CreateFrame("EditBox", nil, p, "BackdropTemplate")
+		box:SetPoint("TOPLEFT", p, "TOPLEFT", 16, -y)
+		box:SetSize(W - 32, 20)
+		Skin(box, "well", 0.6, "edge", 10)
+		box:SetFontObject("GameFontHighlightSmall")
+		box:SetTextInsets(8, 8, 0, 0)
+		box:SetAutoFocus(false)
+		box:SetText(a.url)
+		box:SetCursorPosition(0)
+		-- Read-only: whatever is typed, the address comes back.
+		box:SetScript("OnTextChanged", function(self, user)
+			if user then self:SetText(a.url); self:HighlightText() end
+		end)
+		box:SetScript("OnEditFocusGained", function(self) self:HighlightText() end)
+		box:SetScript("OnEditFocusLost", function(self) self:HighlightText(0, 0) end)
+		box:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+		box:SetScript("OnEnter", function(self)
+			GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+			GameTooltip:SetText("Click, then Ctrl+C to copy the address")
+			GameTooltip:Show()
+		end)
+		box:SetScript("OnLeave", function() GameTooltip:Hide() end)
+		y = y + 30
+		p.entries[#p.entries + 1] = { name = name, box = box, addon = a }
+	end
+	p:SetSize(W, y + 4)
 end
 
 function WoWAI.BuildSettings(f, gear)
