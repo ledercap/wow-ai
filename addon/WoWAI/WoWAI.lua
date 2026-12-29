@@ -2663,6 +2663,8 @@ function WoWAI.Render()
 			end)
 		end
 	end
+	-- A chat with nothing in it offers a few ways to start.
+	if ui.starters then ui.starters:SetShown(c ~= nil and #c.history == 0 and not c.pendingId) end
 	WoWAI.UpdateStatus()
 	WoWAI.RenderChatList()
 end
@@ -3658,6 +3660,7 @@ local function BuildUI()
 	mark:SetTexCoord(0.02, 0.62, 0.02, 0.62)
 	mark:SetAlpha(0.10)
 	ui.scroll = scroll
+	WoWAI.BuildStarters(scroll)
 
 	local content = CreateFrame("Frame", "WoWAIContent", scroll)
 	content:SetSize(500, 1)
@@ -4187,6 +4190,66 @@ function WoWAI.ToggleSettings(show)
 	if show then p.Refresh() end
 	if show and ui.about then ui.about:Hide() end -- one corner panel at a time
 	p:SetShown(show)
+end
+
+-- What an empty chat offers: a click writes the opening of a message into the
+-- input box (never sends it), so the sentence can be finished or changed first.
+WoWAI.STARTERS = {
+	{ icon = "Interface\\Icons\\INV_Misc_Map_01", label = "What should I do next?",
+	  text = "Look at my character, my zone and my quest log. What should I do next, and why?" },
+	{ icon = "Interface\\Icons\\INV_Chest_Plate16", label = "Review my gear",
+	  text = "Review what I have equipped. Which slots are weakest, and where do I get upgrades at my level?" },
+	{ icon = "Interface\\Icons\\INV_Misc_Note_01", label = "Make me a macro",
+	  text = "Make me a macro that " },
+	{ icon = "Interface\\Icons\\INV_Misc_Coin_01", label = "How do I make gold here?",
+	  text = "What are good ways to make gold at my level with my professions, starting from where I am?" },
+	{ icon = "Interface\\Icons\\INV_Gizmo_01", label = "Build me an addon",
+	  text = "Build me a small addon that " },
+}
+
+function WoWAI.BuildStarters(scroll)
+	local box = CreateFrame("Frame", "WoWAIStarters", scroll)
+	box:SetSize(290, 60 + #WoWAI.STARTERS * 34)
+	box:SetPoint("CENTER", scroll, "CENTER", 0, 0)
+	box:SetFrameLevel((scroll:GetFrameLevel() or 0) + 5)
+	box:Hide()
+	ui.starters = box
+	local name = UnitName and UnitName("player")
+	local head = box:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+	head:SetPoint("TOP", box, "TOP", 0, 0)
+	head:SetText(name and ("What do you need, " .. name .. "?") or "What do you need?")
+	local sub = box:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+	sub:SetPoint("TOP", head, "BOTTOM", 0, -6)
+	sub:SetText("Type below, or start from one of these.")
+	box.buttons = {}
+	for i, st in ipairs(WoWAI.STARTERS) do
+		local b = CreateFrame("Button", nil, box, "BackdropTemplate")
+		b:SetSize(290, 30)
+		b:SetPoint("TOP", box, "TOP", 0, -46 - (i - 1) * 34)
+		Skin(b, "raised", 0.8, "edge", 10)
+		local icon = b:CreateTexture(nil, "ARTWORK")
+		icon:SetSize(20, 20)
+		icon:SetPoint("LEFT", b, "LEFT", 8, 0)
+		icon:SetTexture(st.icon)
+		icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+		local label = b:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+		label:SetPoint("LEFT", icon, "RIGHT", 8, 0)
+		label:SetText(st.label)
+		local hover = b:CreateTexture(nil, "HIGHLIGHT")
+		hover:SetPoint("TOPLEFT", b, "TOPLEFT", 3, -3)
+		hover:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -3, 3)
+		ui.painters[#ui.painters + 1] = function() Glow(hover, THEME.accent[1], THEME.accent[2], THEME.accent[3], 0.7) end
+		Glow(hover, THEME.accent[1], THEME.accent[2], THEME.accent[3], 0.7)
+		b:SetScript("OnClick", function()
+			pcall(PlaySound, 856) -- the click of a panel button
+			if not ui.input then return end
+			ui.input:SetText(st.text)
+			ui.input:SetFocus()
+			if ui.input.SetCursorPosition then ui.input:SetCursorPosition(#st.text) end
+		end)
+		b.starter = st
+		box.buttons[i] = b
+	end
 end
 
 -- Everything by the same author, shown on the About panel of each of them.

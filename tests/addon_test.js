@@ -1426,3 +1426,14 @@ test('the crest swaps the window between Horde and Alliance colours; the charact
   vm.run('CREST.scripts.OnClick(CREST)');
   assert.equal(vm.evaluate('tostring(WoWAIDB.settings.faction)'), 'nil', 'back on its own side it follows the character again');
 });
+
+test('an empty chat offers starters; a click writes into the input box and sends nothing', () => {
+  const vm = newVM();
+  login(vm);
+  vm.run('WoWAI.Toggle(true)');
+  vm.run('WoWAI.NewChat("Fresh")');
+  assert.equal(vm.evaluate('WoWAIStarters.shown'), 'true');
+  vm.run('local b = WoWAIStarters.buttons[2]; b.scripts.OnClick(b)');
+  assert.match(vm.evaluate('WoWAIInput and WoWAIInput.text or (function() for _, f in ipairs(STUB.frames) do if f.text and f.text:find("Review what I have equipped", 1, true) then return f.text end end return "" end)()'), /Review what I have equipped/);
+  assert.equal(vm.num('(function() local c = WoWAIDB.chats[#WoWAIDB.chats] for _, ch in ipairs(WoWAIDB.chats) do if ch.id == WoWAIDB.activeChat then c = ch end end return #c.history end)()'), 0, 'nothing was sent');
+});

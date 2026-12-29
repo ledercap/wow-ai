@@ -1,15 +1,18 @@
 # wow-ai
 
 <p align="center">
-  <img src="docs/screenshot.jpg" alt="The WoW AI window in Orgrimmar, in Horde colours: the chat list, an agent's reply with an Allow button, and the Agent, Model, Effort and Folder chips above the input box" width="900">
+  <img src="docs/screenshot.jpg" alt="The WoW AI window in Orgrimmar, in Horde colours: the chat list, a conversation with Claude, and the Agent, Model, Effort and Folder chips above the input box" width="900">
 </p>
+
+**Ask Claude from inside the game.** "What should I do next?" "Is this ring an upgrade?" "Make me a macro for that." "Build me an addon that does this." Type it in a window in Orgrimmar, keep playing, and the answer pings you in chat.
 
 Chat with your local coding agents from inside **World of Warcraft: Forever**: [Claude Code](https://claude.com/claude-code), [OpenAI Codex](https://developers.openai.com/codex), [xAI's Grok Build](https://docs.x.ai/build/overview), Google's Antigravity CLI and Hermes Agent. Send a task, go back to questing, get pinged in-game when the answer lands. No alt-tabbing, no `/reload` per message.
 
+- An empty chat offers starters (what next, review my gear, make a macro, make gold, build an addon): one click writes the opening line for you
 - Multiple chats, each its own persistent agent session (like separate terminals), running in parallel. Each chat picks its agent, model, effort and folder, from chips above the input box
 - The chat list is the agents view: every chat's row shows its status, running time and last action, with **Stop** on the ones at work
 - A real **Stop** that ends the agent's run on your PC, not just the wait
-- A window in your faction's colours (Horde red, Alliance blue) on Blizzard's own dialog frame, with a settings panel for opacity, size and text size
+- A window in your faction's colours (Horde red, Alliance blue; click the crest to swap) on Blizzard's own dialog frame, with a settings panel for opacity, size and text size
 - Live progress while the agent works: action count, elapsed time, the files it's editing and commands it's running
 - Replies echoed into the game chat; `/r` replies to the agent when it was the last to message you
 - The agent knows your character, level, zone, talents, professions and quest log (optional), and you can shift-click items, spells and quests into a message
@@ -21,6 +24,8 @@ Chat with your local coding agents from inside **World of Warcraft: Forever**: [
 - Runs on Windows, on Linux with the game under Wine, and on macOS with a native client
 
 Nothing here injects code, reads game memory, or generates input. The addon uses documented addon APIs only; the companion reads your screen and writes ordinary files.
+
+Also by Hadrian Maarlowe: [Warpath](https://github.com/ledercap/wow-wp), a PvP rank and gear guide for Forever.
 
 ## How it works, in one paragraph
 
