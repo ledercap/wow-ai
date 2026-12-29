@@ -1412,3 +1412,17 @@ test('the i beside the gear opens About: the author and their addons, one corner
   vm.run('WoWAI.ToggleSettings()');
   assert.equal(vm.evaluate('WoWAIAbout.shown'), 'false', 'and the other way round');
 });
+
+test('the crest swaps the window between Horde and Alliance colours; the character\'s own side is the default', () => {
+  const vm = newVM();
+  login(vm);
+  vm.run('WoWAI.Toggle(true)');
+  assert.equal(vm.evaluate('tostring(WoWAIDB.settings.faction)'), 'nil', 'follows the character until asked otherwise');
+  vm.run('for _, f in ipairs(STUB.frames) do if f.scripts.OnClick and f.scripts.OnEnter and f.width == 30 and f.height == 30 then CREST = f end end');
+  const own = vm.evaluate('UnitFactionGroup("player")');
+  const other = own === 'Alliance' ? 'Horde' : 'Alliance';
+  vm.run('CREST.scripts.OnClick(CREST)');
+  assert.equal(vm.evaluate('WoWAIDB.settings.faction'), other);
+  vm.run('CREST.scripts.OnClick(CREST)');
+  assert.equal(vm.evaluate('tostring(WoWAIDB.settings.faction)'), 'nil', 'back on its own side it follows the character again');
+});

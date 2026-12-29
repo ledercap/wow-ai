@@ -252,14 +252,23 @@ end
 
 -- The window wears the colours of the character's faction. Called once, before
 -- the UI is built; without a faction (or on a neutral character) it stays Horde red.
+-- The colours follow the character's faction unless the crest in the header
+-- was clicked to wear the other side's (db.settings.faction; nil = the character's).
+local function ThemeFaction()
+	local own = UnitFactionGroup and UnitFactionGroup("player")
+	local chosen = db and db.settings and db.settings.faction
+	return (chosen == "Alliance" or chosen == "Horde") and chosen or (own == "Alliance" and "Alliance" or "Horde")
+end
+
 local function ApplyFaction()
-	local faction = UnitFactionGroup and UnitFactionGroup("player")
-	if faction == "Alliance" then
+	if ThemeFaction() == "Alliance" then
 		THEME.accent = { 0.300, 0.560, 1.000 }
 		THEME.crest = "Interface\\TargetingFrame\\UI-PVP-Alliance"
 		ROLE_STYLE.user.color = { 0.49, 0.78, 1.00 }
 		ROLE_STYLE.user.bg = { 0.07, 0.15, 0.28, 0.62 }
 	else
+		THEME.accent = { 0.850, 0.160, 0.110 }
+		THEME.crest = "Interface\\TargetingFrame\\UI-PVP-Horde"
 		ROLE_STYLE.user.color = { 1.00, 0.50, 0.42 }
 		ROLE_STYLE.user.bg = { 0.26, 0.05, 0.04, 0.62 }
 	end
@@ -3290,7 +3299,11 @@ local function BuildUI()
 	band:SetPoint("TOPLEFT", f, "TOPLEFT", 11, -12)
 	band:SetPoint("TOPRIGHT", f, "TOPRIGHT", -12, -12)
 	band:SetHeight(46)
-	Gradient(band, "VERTICAL", THEME.accent[1], THEME.accent[2], THEME.accent[3], 0, 0.38)
+	-- Everything painted in the faction's colours repaints from this list when
+	-- the crest is clicked (WoWAI.SetFaction).
+	ui.painters = {}
+	local function Paint(fn) ui.painters[#ui.painters + 1] = fn; fn() end
+	Paint(function() Gradient(band, "VERTICAL", THEME.accent[1], THEME.accent[2], THEME.accent[3], 0, 0.38) end)
 	-- ...and a gold hairline closes it.
 	local rule = f:CreateTexture(nil, "ARTWORK")
 	rule:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -58)
@@ -3298,11 +3311,33 @@ local function BuildUI()
 	rule:SetHeight(1)
 	rule:SetColorTexture(THEME.gold[1], THEME.gold[2], THEME.gold[3], 0.35)
 	-- The faction crest next to the chat's name.
-	local emblem = f:CreateTexture(nil, "ARTWORK")
-	emblem:SetSize(30, 30)
-	emblem:SetPoint("TOPLEFT", f, "TOPLEFT", 18, -20)
-	emblem:SetTexture(THEME.crest)
+	-- A click on it swaps the window to the other faction's colours.
+	local crestButton = CreateFrame("Button", nil, f)
+	crestButton:SetSize(30, 30)
+	crestButton:SetPoint("TOPLEFT", f, "TOPLEFT", 18, -20)
+	local emblem = crestButton:CreateTexture(nil, "ARTWORK")
+	emblem:SetAllPoints()
 	emblem:SetTexCoord(0.02, 0.62, 0.02, 0.62)
+	Paint(function() emblem:SetTexture(THEME.crest) end)
+	local emblemGlow = crestButton:CreateTexture(nil, "HIGHLIGHT")
+	emblemGlow:SetAllPoints()
+	emblemGlow:SetTexCoord(0.02, 0.62, 0.02, 0.62)
+	emblemGlow:SetBlendMode("ADD")
+	emblemGlow:SetAlpha(0.35)
+	Paint(function() emblemGlow:SetTexture(THEME.crest) end)
+	crestButton:SetScript("OnClick", function(self)
+		WoWAI.SetFaction(ThemeFaction() == "Alliance" and "Horde" or "Alliance")
+		if self:IsMouseOver() then self:GetScript("OnEnter")(self) end
+	end)
+	crestButton:SetScript("OnEnter", function(self)
+		local now = ThemeFaction()
+		GameTooltip:SetOwner(self, "ANCHOR_BOTTOMRIGHT")
+		GameTooltip:SetText(now .. " colours")
+		GameTooltip:AddLine("Click for " .. (now == "Alliance" and "Horde" or "Alliance") .. " colours.", 0.8, 0.8, 0.8, true)
+		GameTooltip:Show()
+	end)
+	crestButton:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	ui.crest = crestButton
 	f:Hide()
 	tinsert(UISpecialFrames, "WoWAIFrame")
 
@@ -3501,7 +3536,7 @@ local function BuildUI()
 		b:SetPoint("TOP", newBtn, "BOTTOM", 0, -6 - (i - 1) * (CHAT_ROW_H + 2))
 		b.selected = b:CreateTexture(nil, "BACKGROUND")
 		b.selected:SetAllPoints()
-		Glow(b.selected, THEME.accent[1], THEME.accent[2], THEME.accent[3], 0.85)
+		Paint(function() Glow(b.selected, THEME.accent[1], THEME.accent[2], THEME.accent[3], 0.85) end)
 		b.selected:Hide()
 		local hl = b:CreateTexture(nil, "HIGHLIGHT")
 		hl:SetAllPoints()
@@ -3619,7 +3654,7 @@ local function BuildUI()
 	local mark = f:CreateTexture(nil, "BORDER")
 	mark:SetSize(230, 230)
 	mark:SetPoint("CENTER", scroll, "CENTER", 0, 0)
-	mark:SetTexture(THEME.crest)
+	Paint(function() mark:SetTexture(THEME.crest) end)
 	mark:SetTexCoord(0.02, 0.62, 0.02, 0.62)
 	mark:SetAlpha(0.10)
 	ui.scroll = scroll
@@ -3907,6 +3942,19 @@ function WoWAI.SetFontSize(size)
 	WoWAI.Render()
 end
 
+-- Wear a faction's colours: "Horde", "Alliance", or nil for the character's own.
+function WoWAI.SetFaction(faction)
+	local own = UnitFactionGroup and UnitFactionGroup("player")
+	if faction ~= "Alliance" and faction ~= "Horde" then faction = nil end
+	if faction == (own == "Alliance" and "Alliance" or "Horde") then faction = nil end -- back to following the character
+	db.settings.faction = faction
+	ApplyFaction()
+	for _, paint in ipairs(ui.painters or {}) do paint() end
+	if ui.frame then
+		WoWAI.Render()
+	end
+end
+
 function WoWAI.SetScale(scale)
 	scale = tonumber(scale)
 	if scale then scale = math.max(0.6, math.min(1.6, scale)) end
@@ -4192,8 +4240,9 @@ function WoWAI.BuildAbout(f, gear)
 	local crest = p:CreateTexture(nil, "ARTWORK")
 	crest:SetSize(34, 34)
 	crest:SetPoint("TOPRIGHT", p, "TOPRIGHT", -18, -34)
-	crest:SetTexture(THEME.crest)
 	crest:SetTexCoord(0.02, 0.62, 0.02, 0.62)
+	-- The author's own colours, whichever side the window is wearing.
+	crest:SetTexture("Interface\\TargetingFrame\\UI-PVP-Horde")
 
 	local y = 40
 	local function Text(template, str, gap)
