@@ -56,7 +56,7 @@ local run = { outbound = {} }
 local THEME = {
 	window = { 0.035, 0.030, 0.030 }, -- menus, the mini bar
 	well   = { 0.000, 0.000, 0.000 }, -- sunken, see-through areas: chat list, input box
-	raised = { 0.100, 0.080, 0.075 }, -- chips, board rows
+	raised = { 0.100, 0.080, 0.075 }, -- chips
 	edge   = { 0.480, 0.400, 0.300 }, -- bronze: inner borders
 	frame  = { 0.820, 0.670, 0.360 }, -- gold: menus and the mini bar
 	gold   = { 1.000, 0.820, 0.300 },
@@ -1162,8 +1162,8 @@ local function Tick()
 	for _, c in ipairs(db.chats) do
 		if c.pendingId and PollActivity(c) then moved = true end
 	end
-	-- The agents board shows running times, so it redraws on every tick.
-	if moved or (db.settings.board and ui.frame and ui.frame:IsShown()) then WoWAI.Render() end
+	-- The chat list shows running times and last actions, so it repaints on every tick.
+	if moved then WoWAI.Render() else WoWAI.RenderChatList() end
 	for _, c in ipairs(db.chats) do
 		if c.pendingId and CheckSignal("sig", c.pendingId) then
 			TryLoadSlot("signal")
@@ -2548,7 +2548,6 @@ function WoWAI.Render()
 		local stick = run.stickBottom or run.shownChat ~= c.id or (range - pos) < 30
 		run.stickBottom, run.shownChat = nil, c.id
 		local y, n = 0, 0
-		local board = db.settings.board and true or false
 		local function Place(role, text, when, dim, denied, agent, macros, runsOn)
 			n = n + 1
 			local b = GetBubble(n)
@@ -2623,24 +2622,13 @@ function WoWAI.Render()
 			y = y + b:GetHeight() + 6
 		end
 		local last = #c.history
-		-- The agents board takes the transcript's place while it is open.
-		if ui.boardRows then
-			for _, row in ipairs(ui.boardRows) do row:Hide() end
-		end
-		if ui.boardHead then ui.boardHead:Hide() end
-		if board then
-			y = WoWAI.RenderBoard(width)
-			last = 0
-		end
 		for i = 1, last do
 			local m = c.history[i]
 			-- The Allow button only makes sense on the newest reply, and only while idle.
 			local denied = (i == last and not c.pendingId and type(m.denied) == "table" and #m.denied > 0) and m.denied or nil
 			Place(m.role, m.text, m.t and date("%H:%M", m.t) or "", false, denied, m.agent, m.macros, RunsOn(m.model, m.effort))
 		end
-		if board then
-			-- nothing more: the rows are the view
-		elseif c.pendingId then
+		if c.pendingId then
 			local p = c.progress
 			local head = c.queued and "queued - waiting for a free agent on the bridge" or ("working... " .. ActivityLine(c))
 			if run.statusText and run.statusText ~= "" then head = head .. "\n" .. run.statusText end
@@ -2658,13 +2646,7 @@ function WoWAI.Render()
 			ui.bubbles[i]:Hide()
 		end
 		ui.content:SetHeight(math.max(y, 1))
-		if board then
-			-- The board opens at its top and then holds still while its rows update.
-			if run.boardFresh then
-				run.boardFresh = nil
-				ui.scroll:SetVerticalScroll(0)
-			end
-		elseif stick then
+		if stick then
 			C_Timer.After(0.05, function()
 				if ui.scroll then
 					ui.scroll:SetVerticalScroll(ui.scroll:GetVerticalScrollRange())
@@ -2677,10 +2659,10 @@ function WoWAI.Render()
 end
 
 ---------------------------------------------------------------------------
--- Chat state, the agents board and the chips above the input box
+-- Chat state, the chat list's rows and the chips above the input box
 ---------------------------------------------------------------------------
 
--- What a chat is doing, for its status dot, tooltip and board row:
+-- What a chat is doing, for its row in the chat list and its tooltip:
 -- a key, a colour and a few words.
 local function ChatState(c)
 	if c.pendingId then
@@ -2721,7 +2703,7 @@ local function LastAction(c)
 	return who .. flat
 end
 
--- The details tooltip of a chat row (left panel and board).
+-- The details tooltip of a chat row.
 function WoWAI.ChatTooltip(owner, chatId)
 	local c = FindChat(chatId)
 	if not c then return end
@@ -2739,127 +2721,9 @@ function WoWAI.ChatTooltip(owner, chatId)
 	GameTooltip:Show()
 end
 
--- Open a chat's transcript (leaving the agents board if it is up).
+-- Open a chat (a click on its row in the list).
 function WoWAI.OpenChat(id)
-	if db.settings.board then
-		db.settings.board = false
-		run.stickBottom = true
-	end
 	WoWAI.SwitchChat(id)
-end
-
--- The agents board: every chat as a row with its status, what it runs on, how
--- long it has been going and its last action, plus Open and Stop. Clicking a
--- row makes that chat the one the input box sends to, so a message can be
--- dispatched to any agent without leaving the board.
-function WoWAI.ToggleBoard(show)
-	if show == nil then show = not db.settings.board end
-	db.settings.board = show and true or false
-	if show then run.boardFresh = true else run.stickBottom = true end
-	WoWAI.Render()
-end
-
-local BOARD_ROW_H = 46
-
-
-local function NewBoardRow(i)
-	local row = CreateFrame("Button", nil, ui.content, "BackdropTemplate")
-	row:SetHeight(BOARD_ROW_H)
-	Skin(row, "raised", 0.55, "edge", 12)
-	local hl = row:CreateTexture(nil, "HIGHLIGHT")
-	hl:SetPoint("TOPLEFT", row, "TOPLEFT", 3, -3)
-	hl:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -3, 3)
-	Glow(hl, THEME.gold[1], THEME.gold[2], THEME.gold[3], 0.30)
-	-- A bar in the state's colour down the left side, inside the rounded edge.
-	row.accent = row:CreateTexture(nil, "ARTWORK")
-	row.accent:SetPoint("TOPLEFT", row, "TOPLEFT", 5, -7)
-	row.accent:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 5, 7)
-	row.accent:SetWidth(3)
-
-	row.open = MakeButton(row, "Open", 50, function() WoWAI.OpenChat(row.chatId) end)
-	row.open:SetHeight(20)
-	row.open:SetPoint("TOPRIGHT", row, "TOPRIGHT", -8, -6)
-	row.stop = MakeButton(row, "Stop", 50, function() WoWAI.StopChat(row.chatId) end)
-	row.stop:SetHeight(20)
-	row.stop:SetPoint("RIGHT", row.open, "LEFT", -4, 0)
-
-	row.state = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	row.state:SetPoint("RIGHT", row.stop, "LEFT", -8, 0)
-	row.state:SetJustifyH("RIGHT")
-	row.name = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-	row.name:SetPoint("TOPLEFT", row, "TOPLEFT", 15, -8)
-	row.name:SetPoint("RIGHT", row.state, "LEFT", -8, 0)
-	row.name:SetJustifyH("LEFT")
-	row.name:SetWordWrap(false)
-	row.last = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-	row.last:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 15, 8)
-	row.last:SetPoint("RIGHT", row, "RIGHT", -10, 0)
-	row.last:SetJustifyH("LEFT")
-	row.last:SetWordWrap(false)
-
-	-- A click selects the chat and hands the keyboard to the input box: type, Enter, sent.
-	row:SetScript("OnClick", function(self)
-		WoWAI.SwitchChat(self.chatId)
-		if ui.input then ui.input:SetFocus() end
-	end)
-	row:SetScript("OnDoubleClick", function(self) WoWAI.OpenChat(self.chatId) end)
-	row:SetScript("OnEnter", function(self) WoWAI.ChatTooltip(self, self.chatId) end)
-	row:SetScript("OnLeave", function() GameTooltip:Hide() end)
-	ui.boardRows[i] = row
-	return row
-end
-
--- Lay the board out in the transcript's scroll area; returns its height.
-function WoWAI.RenderBoard(width)
-	ui.boardRows = ui.boardRows or {}
-	if not ui.boardHead then
-		ui.boardHead = ui.content:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-		ui.boardHead:SetPoint("TOPLEFT", ui.content, "TOPLEFT", 4, -2)
-		ui.boardHead:SetJustifyH("LEFT")
-		ui.boardHead:SetWordWrap(true)
-	end
-	local working, waiting = 0, 0
-	for _, c in ipairs(db.chats) do
-		if c.pendingId then
-			if c.queued then waiting = waiting + 1 else working = working + 1 end
-		end
-	end
-	local p = run.bridgeParallel
-	local head = "|cffffd100Agents|r  " .. working .. " working" .. (waiting > 0 and (", " .. waiting .. " queued") or "")
-	if p and (p.max or 0) > 0 then head = head .. "  |cff888888(the bridge runs up to " .. p.max .. " at once; more wait their turn)|r" end
-	head = head .. "\n|cff888888Click a row, then type below to send to that agent. Open shows its transcript.|r"
-	ui.boardHead:SetWidth(width - 8)
-	ui.boardHead:SetText(head)
-	ui.boardHead:Show()
-	local y = 34
-	for i, c in ipairs(db.chats) do
-		local row = ui.boardRows[i] or NewBoardRow(i)
-		local key, r, g, b, state = ChatState(c)
-		row.chatId = c.id
-		row:SetWidth(width)
-		local selected = c.id == db.activeChat
-		-- The chat the input box is aimed at: arcane fill, gold edge.
-		if selected then
-			row:SetBackdropColor(THEME.accent[1] * 0.32, THEME.accent[2] * 0.32, THEME.accent[3] * 0.32, 0.75)
-			row:SetBackdropBorderColor(THEME.frame[1], THEME.frame[2], THEME.frame[3], 1)
-		else
-			row:SetBackdropColor(THEME.raised[1], THEME.raised[2], THEME.raised[3], 0.55)
-			row:SetBackdropBorderColor(THEME.edge[1], THEME.edge[2], THEME.edge[3], 0.8)
-		end
-		row.accent:SetColorTexture(r, g, b, 0.9)
-		row.name:SetText(Display(c.name) .. "  |cff888888" .. Display(ChatRunsOn(c)) .. "|r")
-		row.state:SetText(state)
-		row.state:SetTextColor(r, g, b)
-		row.state:SetWidth(math.max(40, row.state:GetStringWidth() + 2))
-		row.last:SetText(Display(LastAction(c)))
-		row.stop:SetShown(c.pendingId ~= nil)
-		row.key = key
-		row:ClearAllPoints()
-		row:SetPoint("TOPLEFT", ui.content, "TOPLEFT", 0, -y)
-		row:Show()
-		y = y + BOARD_ROW_H + 4
-	end
-	return y
 end
 
 -- A small pick list of our own (like the chat menu): a title and up to
@@ -2953,14 +2817,6 @@ function WoWAI.UpdateChips()
 	Paint("effort", "Effort", effort, ownEffort)
 	local folder = FolderName(ChatFolder(c))
 	Paint("folder", "Folder", folder, c.cwd ~= "")
-	-- The board chip counts what is going on, so the transcript view shows it too.
-	local busy = 0
-	for _, ch in ipairs(db.chats) do
-		if ch.pendingId then busy = busy + 1 end
-	end
-	local board = ui.chips.board
-	board.label:SetText(db.settings.board and "|cffffd100Back to chat|r" or ("Agents" .. (busy > 0 and (" |cffffd100" .. busy .. " busy|r") or "")))
-	board:SetWidth(board.label:GetStringWidth() + 16)
 end
 
 -- The row of chips between the transcript and the input box, and their pick list.
@@ -3030,9 +2886,7 @@ function WoWAI.BuildChips(f, inputBg)
 			GameTooltip:Show()
 		end)
 		b:SetScript("OnLeave", function() GameTooltip:Hide() end)
-		if key == "board" then
-			b:SetPoint("BOTTOMRIGHT", inputBg, "TOPRIGHT", 90, 4)
-		elseif prev then
+		if prev then
 			b:SetPoint("LEFT", prev, "RIGHT", 4, 0)
 			prev = b
 		else
@@ -3057,10 +2911,6 @@ function WoWAI.BuildChips(f, inputBg)
 	Chip("folder", "Folder", "The folder this chat's agent works in. Changing it starts a fresh session.", function()
 		menu:Hide()
 		WoWAI.FolderPrompt()
-	end)
-	Chip("board", "Agents board", "Every chat as a row: status, model, running time, last action, Open and Stop. Click a row and type to send to that agent.", function()
-		menu:Hide()
-		WoWAI.ToggleBoard()
 	end)
 end
 
@@ -3107,33 +2957,55 @@ function WoWAI.ShowCopy(text)
 	ui.copyBox:HighlightText()
 end
 
+local CHAT_ROW_H = 38 -- a chat's row in the list: two lines
+
 function WoWAI.RenderChatList()
 	if not ui.chatButtons then return end
+	-- As many rows as the panel has room for; the wheel moves the window over the list.
+	local room = (ui.panel and ui.panel:GetHeight() or 400) - 38 - 24
+	local visible = math.max(1, math.min(#ui.chatButtons, math.floor(room / (CHAT_ROW_H + 2))))
+	local offset = math.max(0, math.min(run.chatOffset or 0, #db.chats - visible))
+	run.chatOffset = offset
+	local working, waiting = 0, 0
+	for _, c in ipairs(db.chats) do
+		if c.pendingId then
+			if c.queued then waiting = waiting + 1 else working = working + 1 end
+		end
+	end
 	for i, btn in ipairs(ui.chatButtons) do
-		local c = db.chats[i]
+		local c = i <= visible and db.chats[offset + i] or nil
 		if c then
-			local label = Display(c.name)
-			local folder = FolderName(ChatFolder(c))
-			if folder ~= "" and folder:lower() ~= c.name:lower() then
-				label = label .. " |cff888888" .. Display(folder) .. "|r"
-			end
-			if c.agent and c.agent ~= "" then
-				label = label .. " |cff888888" .. AgentName(c.agent) .. "|r"
-			end
+			local key, r, g, b, state = ChatState(c)
+			btn.chatId, btn.key = c.id, key
+			btn.label:SetText(Display(c.name))
+			btn.dot:SetColorTexture(r, g, b, 1)
+			btn.state:SetText(key == "idle" and "" or state)
+			btn.state:SetTextColor(r, g, b)
+			btn.state:SetWidth(key == "idle" and 1 or (btn.state:GetStringWidth() + 2))
+			-- While it works the second line is the live action; otherwise what answers here and where.
+			local sub
 			if c.pendingId then
-				label = label .. " |cffffd100...|r"
-			elseif (c.unread or 0) > 0 then
-				label = label .. " |cff55ff55(" .. c.unread .. ")|r"
+				sub = LastAction(c)
+			else
+				sub = ChatRunsOn(c)
+				local folder = FolderName(ChatFolder(c))
+				if folder ~= "" then sub = sub .. " · " .. folder end
 			end
-			btn.label:SetText(label)
-			local _, r, g, b = ChatState(c)
-			if btn.dot then btn.dot:SetColorTexture(r, g, b, 1) end
-			btn.chatId = c.id
+			btn.sub:SetText(Display(sub))
+			btn.stop:SetShown(c.pendingId ~= nil)
+			if c.pendingId then btn.del:Hide() end
 			btn.selected:SetShown(c.id == db.activeChat)
 			btn:Show()
 		else
 			btn:Hide()
 		end
+	end
+	if ui.panelFoot then
+		local p = run.bridgeParallel
+		local foot = working .. " working" .. (waiting > 0 and (", " .. waiting .. " queued") or "")
+		if p and (p.max or 0) > 0 then foot = foot .. "  (max " .. p.max .. ")" end
+		if #db.chats > visible then foot = foot .. "  -  scroll for more" end
+		ui.panelFoot:SetText(foot)
 	end
 end
 
@@ -3364,7 +3236,7 @@ end
 -- UI
 ---------------------------------------------------------------------------
 
-local PANEL_W = 150
+local PANEL_W = 214
 
 local function BuildUI()
 	if ui.frame then return end
@@ -3387,7 +3259,7 @@ local function BuildUI()
 	f:SetMovable(true)
 	f:SetResizable(true)
 	f:SetClampedToScreen(true)
-	f:SetResizeBounds(560, 300)
+	f:SetResizeBounds(640, 340)
 	f:EnableMouse(true)
 	f:RegisterForDrag("LeftButton")
 	f:SetScript("OnDragStart", f.StartMoving)
@@ -3460,7 +3332,7 @@ local function BuildUI()
 
 	local status = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	status:SetPoint("TOPLEFT", f, "TOPLEFT", 52, -40)
-	status:SetPoint("RIGHT", f, "RIGHT", -70, 0)
+	status:SetPoint("RIGHT", f, "RIGHT", -92, 0)
 	status:SetJustifyH("LEFT")
 	ui.status = status
 
@@ -3485,12 +3357,16 @@ local function BuildUI()
 		hl:SetAllPoints()
 		hl:SetColorTexture(1, 1, 1, 0.15)
 	end
-	mini:SetPoint("TOPRIGHT", f, "TOPRIGHT", -8, -9)
+	-- Both header buttons are 22 px squares centred in the header band (46 px
+	-- tall, 12 px inside the frame): 12 px above and below, 12 px from the edge
+	-- and 8 px between them.
+	mini:SetSize(22, 22)
+	mini:SetPoint("TOPRIGHT", f, "TOPRIGHT", -24, -24)
 
 	-- Settings: the gear next to it opens a panel of sliders and switches (BuildSettings).
 	local gear = CreateFrame("Button", nil, f)
-	gear:SetSize(18, 18)
-	gear:SetPoint("RIGHT", mini, "LEFT", -4, 0)
+	gear:SetSize(22, 22)
+	gear:SetPoint("RIGHT", mini, "LEFT", -8, 0)
 	gear:SetNormalTexture("Interface\\Buttons\\UI-OptionsButton")
 	gear:SetHighlightTexture("Interface\\Buttons\\UI-OptionsButton", "ADD")
 	gear:SetScript("OnClick", function() WoWAI.ToggleSettings() end)
@@ -3596,11 +3472,15 @@ local function BuildUI()
 		menu:Show()
 	end
 
+	-- One row per chat, each a small agent card: a status dot, the name and what
+	-- the chat is doing on the first line, its last action (or what it runs on)
+	-- on the second, Stop while it works, the trash can under the mouse. A click
+	-- opens the chat; the mouse wheel scrolls the list when it is longer than the panel.
 	ui.chatButtons = {}
 	for i = 1, MAX_CHATS do
 		local b = CreateFrame("Button", nil, panel)
-		b:SetSize(PANEL_W - 16, 20)
-		b:SetPoint("TOP", newBtn, "BOTTOM", 0, -6 - (i - 1) * 21)
+		b:SetSize(PANEL_W - 12, CHAT_ROW_H)
+		b:SetPoint("TOP", newBtn, "BOTTOM", 0, -6 - (i - 1) * (CHAT_ROW_H + 2))
 		b.selected = b:CreateTexture(nil, "BACKGROUND")
 		b.selected:SetAllPoints()
 		Glow(b.selected, THEME.accent[1], THEME.accent[2], THEME.accent[3], 0.85)
@@ -3609,11 +3489,35 @@ local function BuildUI()
 		hl:SetAllPoints()
 		Glow(hl, THEME.gold[1], THEME.gold[2], THEME.gold[3], 0.35)
 
+		-- Status dot: grey idle, yellow working, blue queued, green new reply, red error.
+		b.dot = b:CreateTexture(nil, "ARTWORK")
+		b.dot:SetSize(8, 8)
+		b.dot:SetPoint("TOPLEFT", b, "TOPLEFT", 6, -8)
+		b.dot:SetColorTexture(0.45, 0.45, 0.45, 1)
+		Round(b.dot)
+
+		-- What it is doing, at the right of the first line: "working 2m10s", "2 new".
+		b.state = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		b.state:SetPoint("TOPRIGHT", b, "TOPRIGHT", -6, -5)
+		b.state:SetJustifyH("RIGHT")
+
+		b.label = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+		b.label:SetPoint("TOPLEFT", b, "TOPLEFT", 19, -5)
+		b.label:SetPoint("RIGHT", b.state, "LEFT", -6, 0)
+		b.label:SetJustifyH("LEFT")
+		b.label:SetWordWrap(false)
+
+		-- Stop: ends this chat's agent run, whichever chat is open.
+		b.stop = MakeButton(b, "Stop", 40, function() WoWAI.StopChat(b.chatId) end)
+		b.stop:SetHeight(16)
+		b.stop:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -4, 3)
+		b.stop:Hide()
+
 		-- Trash can: delete this chat (asks first). Blizzard's red delete button
 		-- where the client has it, a plain X elsewhere.
 		b.del = CreateFrame("Button", nil, b)
 		b.del:SetSize(16, 16)
-		b.del:SetPoint("RIGHT", b, "RIGHT", -2, 0)
+		b.del:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -4, 3)
 		if C_Texture and C_Texture.GetAtlasExists and C_Texture.GetAtlasExists("128-RedButton-Delete") then
 			b.del:SetNormalAtlas("128-RedButton-Delete")
 			b.del:SetPushedAtlas("128-RedButton-Delete-Pressed")
@@ -3635,22 +3539,17 @@ local function BuildUI()
 			GameTooltip:Hide()
 			if MouseIsOver and not MouseIsOver(b) then self:Hide() end
 		end)
-		b.del:Hide() -- shown while the mouse is on the row (see OnEnter below)
+		b.del:Hide() -- shown while the mouse is on an idle row (see OnEnter below)
 
-		-- Status dot: grey idle, yellow working, blue queued, green new reply, red error.
-		b.dot = b:CreateTexture(nil, "ARTWORK")
-		b.dot:SetSize(8, 8)
-		b.dot:SetPoint("LEFT", b, "LEFT", 5, 0)
-		b.dot:SetColorTexture(0.45, 0.45, 0.45, 1)
-		Round(b.dot)
+		-- Second line: the agent's last action while it works, else what the chat runs on.
+		b.sub = b:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+		b.sub:SetPoint("BOTTOMLEFT", b, "BOTTOMLEFT", 19, 6)
+		b.sub:SetPoint("RIGHT", b, "RIGHT", -48, 0)
+		b.sub:SetJustifyH("LEFT")
+		b.sub:SetWordWrap(false)
 
-		b.label = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-		b.label:SetPoint("LEFT", b, "LEFT", 17, 0)
-		b.label:SetPoint("RIGHT", b.del, "LEFT", -4, 0)
-		b.label:SetJustifyH("LEFT")
-		b.label:SetWordWrap(false)
-		-- Left-click switches to the chat; right-click opens its menu (Rename,
-		-- Folder, Agent). A second right-click on the same row closes the menu again.
+		-- Left-click opens the chat; right-click opens its menu (Rename, Folder,
+		-- Agent). A second right-click on the same row closes the menu again.
 		b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 		b:SetScript("OnClick", function(self, button)
 			if button == "RightButton" then
@@ -3662,7 +3561,7 @@ local function BuildUI()
 		end)
 		-- Hovering a row says what that chat is doing.
 		b:SetScript("OnEnter", function(self)
-			self.del:Show()
+			if not self.stop:IsShown() then self.del:Show() end
 			WoWAI.ChatTooltip(self, self.chatId)
 		end)
 		b:SetScript("OnLeave", function(self)
@@ -3676,6 +3575,19 @@ local function BuildUI()
 		b:Hide()
 		ui.chatButtons[i] = b
 	end
+
+	-- How busy the bridge is, at the foot of the list.
+	ui.panelFoot = panel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+	ui.panelFoot:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 10, 8)
+	ui.panelFoot:SetPoint("RIGHT", panel, "RIGHT", -8, 0)
+	ui.panelFoot:SetJustifyH("LEFT")
+	ui.panelFoot:SetWordWrap(false)
+	ui.panel = panel
+	panel:EnableMouseWheel(true)
+	panel:SetScript("OnMouseWheel", function(self, delta)
+		run.chatOffset = math.max(0, (run.chatOffset or 0) - delta)
+		WoWAI.RenderChatList()
+	end)
 
 	-- Transcript: a scrolling stack of message bubbles
 	local scroll = CreateFrame("ScrollFrame", "WoWAIScroll", f, "UIPanelScrollFrameTemplate")
@@ -3764,7 +3676,7 @@ local function BuildUI()
 	inputBg:SetScript("OnMouseDown", function() input:SetFocus() end)
 	ui.input = input
 
-	-- Agent / Model / Effort / Folder chips and the agents-board toggle, above the box.
+	-- Agent / Model / Effort / Folder chips, above the box.
 	WoWAI.BuildChips(f, inputBg)
 
 	-- Send sits to the right of the input box, vertically centred on it.
@@ -4124,7 +4036,6 @@ local HELP = table.concat({
 	"/wow-ai stop                   stop this chat's agent run on the bridge (/wow-ai cancel is the same; the Stop button too)",
 	"/wow-ai model [name]           the model this chat runs on (fable, opus, sonnet... or a full id; no name = show, default = the bridge's). The Model chip above the input box does the same",
 	"/wow-ai effort [level]         how hard the agent thinks: low, medium, high, xhigh, max (no level = show, default = the bridge's). The Effort chip does the same",
-	"/wow-ai board                  the agents board: every chat's status, model, running time and last action, with Open and Stop (/wow-ai agents is the same)",
 	"/wow-ai copy                   open the last reply in a selectable box for Ctrl+C",
 	"/wow-ai macro undo             undo the last macro the agent's button created or changed",
 	"/wow-ai bind <key>             hotkey: checks for a reply while waiting, else toggles the window",
@@ -4197,7 +4108,7 @@ end
 -- text size, switches for how the window behaves, and what the game chat gets
 -- of each reply. Every control has a slash command twin (/wow-ai help).
 local ECHO_MODES = { "summary", "full", "short", "off" }
-local ECHO_LABEL = { summary = "the summary (TL;DR)", full = "the full reply", short = "one preview line", off = "nothing" }
+local ECHO_LABEL = { summary = "The summary (the agent's TL;DR)", full = "The full reply", short = "One preview line", off = "Nothing" }
 
 function WoWAI.ToggleSettings(show)
 	local p = ui.settings
@@ -4212,7 +4123,7 @@ function WoWAI.BuildSettings(f, gear)
 	local W = 270
 	local p = CreateFrame("Frame", "WoWAISettings", f, "BackdropTemplate")
 	p:SetFrameStrata("DIALOG")
-	p:SetPoint("TOPRIGHT", gear, "BOTTOMRIGHT", 26, -6)
+	p:SetPoint("TOPRIGHT", gear, "BOTTOMRIGHT", 30, -10)
 	Skin(p, "window", 0.97, "frame", 16)
 	p:EnableMouse(true)
 	p:Hide()
@@ -4334,22 +4245,35 @@ function WoWAI.BuildSettings(f, gear)
 	}
 	y = y + 8
 
-	-- What the game chat gets of each reply: click to step through the choices.
-	local echoName = p:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	-- What the game chat gets of each reply: every choice on show, one ticked.
+	local echoName = p:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
 	echoName:SetPoint("TOPLEFT", p, "TOPLEFT", 16, -y)
-	echoName:SetText("Game chat shows")
-	y = y + 16
-	p.echo = MakeButton(p, "", W - 32, function(self)
-		local i = 1
-		for k, m in ipairs(ECHO_MODES) do
-			if m == s.echo then i = k end
-		end
-		s.echo = ECHO_MODES[i % #ECHO_MODES + 1]
-		self:SetText(ECHO_LABEL[s.echo] or s.echo)
-	end)
-	p.echo:SetPoint("TOPLEFT", p, "TOPLEFT", 16, -y)
-	refreshers[#refreshers + 1] = function() p.echo:SetText(ECHO_LABEL[s.echo] or (s.echo .. " characters")) end
-	y = y + 22 + 12
+	echoName:SetText("Game chat shows, of each reply")
+	y = y + 18
+	p.echo = {}
+	for _, mode in ipairs(ECHO_MODES) do
+		local cb = CreateFrame("CheckButton", nil, p, "UIRadioButtonTemplate")
+		cb:SetSize(16, 16)
+		cb:SetPoint("TOPLEFT", p, "TOPLEFT", 18, -y)
+		local text = p:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		text:SetPoint("LEFT", cb, "RIGHT", 6, 0)
+		text:SetText(ECHO_LABEL[mode])
+		cb:SetScript("OnClick", function()
+			s.echo = mode
+			p.Refresh()
+		end)
+		-- The label is part of the target, like any radio button.
+		local hit = CreateFrame("Button", nil, p)
+		hit:SetPoint("TOPLEFT", cb, "TOPRIGHT", 0, 2)
+		hit:SetPoint("BOTTOMRIGHT", text, "BOTTOMRIGHT", 4, -2)
+		hit:SetScript("OnClick", function() cb:GetScript("OnClick")(cb) end)
+		p.echo[mode] = cb
+		y = y + 20
+	end
+	refreshers[#refreshers + 1] = function()
+		for mode, cb in pairs(p.echo) do cb:SetChecked(s.echo == mode) end
+	end
+	y = y + 10
 	local credit = p:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
 	credit:SetPoint("TOPLEFT", p, "TOPLEFT", 16, -y)
 	credit:SetPoint("RIGHT", p, "RIGHT", -16, 0)
@@ -4429,8 +4353,8 @@ SlashCmdList["WOWAI"] = function(msg)
 		WoWAI.SetEffort(rest, c)
 		WoWAI.Toggle(true)
 	elseif cmd == "board" or cmd == "agents" then
+		-- The agents board is the chat list now: every chat's row shows what its agent is doing.
 		WoWAI.Toggle(true)
-		WoWAI.ToggleBoard()
 	elseif cmd == "reset" then
 		c.resetNext = true
 		local where = ChatFolder(c)

@@ -1209,50 +1209,55 @@ test('a queued message is shown as queued, then as working, and is never handed 
   assert.equal(vm.evaluate('WoWAIDB.chats[1].progress'), 'read bridge.js');
 });
 
-test('the agents board lists every chat with its state; a row selects the chat to send to, Open and Stop act on it', () => {
+test('the chat list is the agents view: each row shows what its chat is doing, with Stop on the ones at work', () => {
   const vm = newVM();
   login(vm);
   connectV2(vm);
   vm.run('WoWAI.Toggle(true); WoWAI.Send("first task"); WoWAI.NewChat("Second")');
   const first = vm.evaluate('WoWAIDB.chats[1].id');
   const second = vm.evaluate('WoWAIDB.chats[2].id');
-  vm.run('SlashCmdList.WOWAI("board")');
-  assert.equal(vm.evaluate('WoWAIDB.settings.board'), 'true');
-  vm.run('BOARD = {}; for _, f in ipairs(STUB.frames) do if f.chatId and f.stop and f.open then BOARD[#BOARD + 1] = f end end');
-  assert.equal(vm.num('#BOARD'), 2, 'one row per chat');
-  assert.equal(vm.evaluate('BOARD[1].key'), 'sending');
-  assert.equal(vm.evaluate('BOARD[2].key'), 'idle');
-  assert.ok(vm.evaluate('BOARD[1].name.text').includes('First task'));
-  assert.ok(vm.evaluate('BOARD[1].name.text').includes('Claude · fable · high'), 'what it runs on');
-  assert.equal(vm.evaluate('BOARD[1].stop.shown'), 'true');
-  assert.equal(vm.evaluate('BOARD[2].stop.shown'), 'false', 'nothing to stop on an idle chat');
-  // The bridge reports progress: the row shows the agent's last action.
+  vm.run('ROWS = {}; for _, f in ipairs(STUB.frames) do if f.del and f.stop and f.shown then ROWS[#ROWS + 1] = f end end');
+  assert.equal(vm.num('#ROWS'), 2, 'one row per chat');
+  assert.equal(vm.evaluate('ROWS[1].key'), 'sending');
+  assert.equal(vm.evaluate('ROWS[2].key'), 'idle');
+  assert.equal(vm.evaluate('ROWS[1].label.text'), 'First task');
+  assert.equal(vm.evaluate('ROWS[2].sub.text'), 'Claude · fable · high', 'an idle row says what answers there');
+  assert.equal(vm.evaluate('ROWS[2].state.text'), '', 'and nothing more');
+  assert.equal(vm.evaluate('ROWS[1].stop.shown'), 'true');
+  assert.equal(vm.evaluate('ROWS[2].stop.shown'), 'false', 'nothing to stop on an idle chat');
+  // The bridge reports progress: the row shows the agent's last action and how long it has run.
   const id = vm.num('WoWAIDB.chats[1].pendingId');
   nextSlot(vm, slotV2(`{ chat = "${first}", id = ${id}, status = "working", text = "read a.lua\\nedit b.lua" }`));
   vm.run('STUB.now = STUB.now + 6; STUB.Tick()');
-  assert.equal(vm.evaluate('BOARD[1].key'), 'working');
-  assert.equal(vm.evaluate('BOARD[1].last.text'), 'edit b.lua');
-  assert.ok(vm.evaluate('BOARD[1].state.text').startsWith('working'));
-  // Clicking a row aims the input box at that chat without leaving the board.
+  assert.equal(vm.evaluate('ROWS[1].key'), 'working');
+  assert.equal(vm.evaluate('ROWS[1].sub.text'), 'edit b.lua');
+  assert.ok(vm.evaluate('ROWS[1].state.text').startsWith('working'));
+  vm.run('STUB.now = STUB.now + 60; STUB.Tick()');
+  assert.ok(vm.evaluate('ROWS[1].state.text').includes('1m'), 'the running time moves with every tick');
+  assert.ok(vm.evaluate('table.concat(STUB.texts, "\\n")').includes('1 working  (max 4)'), 'the foot of the list says how busy the bridge is');
+  // A click opens that chat; the input box then sends to it.
   assert.equal(vm.evaluate('WoWAIDB.activeChat'), second);
-  vm.run('BOARD[1].scripts.OnClick(BOARD[1])');
+  vm.run('ROWS[1].scripts.OnClick(ROWS[1], "LeftButton")');
   assert.equal(vm.evaluate('WoWAIDB.activeChat'), first);
-  assert.equal(vm.evaluate('WoWAIDB.settings.board'), 'true');
-  assert.equal(vm.evaluate('STUB.focus == WoWAIInput'), 'true', 'ready to type');
-  vm.run('BOARD[2].scripts.OnClick(BOARD[2]); WoWAIInput:SetText("second task"); WoWAI.SendFromInput()');
-  assert.equal(stripRecords(vm).find(r => r.text === 'second task').chat, second, 'dispatched to the row\'s chat');
-  // Stop on a row stops that chat, not the active one.
-  vm.run('BOARD[1].stop.scripts.OnClick(BOARD[1].stop)');
+  // Stop on a row stops that chat, whichever one is open.
+  vm.run('ROWS[2].scripts.OnClick(ROWS[2], "LeftButton"); WoWAIInput:SetText("second task"); WoWAI.SendFromInput()');
+  assert.equal(stripRecords(vm).find(r => r.text === 'second task').chat, second);
+  vm.run('ROWS[1].stop.scripts.OnClick(ROWS[1].stop)');
   assert.equal(vm.evaluate('WoWAIDB.chats[1].pendingId'), null);
   assert.ok(vm.evaluate('WoWAIDB.chats[2].pendingId') !== null);
   assert.equal(stripRecords(vm).find(r => r.flags === 'x').chat, first);
-  vm.run('STUB.Tick()');
-  assert.equal(vm.evaluate('BOARD[1].key'), 'stopped');
-  // Open leaves the board for that chat's transcript.
-  vm.run('BOARD[1].open.scripts.OnClick(BOARD[1].open)');
-  assert.equal(vm.evaluate('WoWAIDB.settings.board'), 'false');
-  assert.equal(vm.evaluate('WoWAIDB.activeChat'), first);
-  assert.equal(vm.evaluate('BOARD[1].shown'), 'false');
+  assert.equal(vm.evaluate('ROWS[1].key'), 'stopped');
+  assert.equal(vm.evaluate('ROWS[1].stop.shown'), 'false');
+  // The old board command just opens the window; there is no second view to get lost in.
+  vm.run('WoWAI.Toggle(false); SlashCmdList.WOWAI("board")');
+  assert.equal(vm.evaluate('WoWAIFrame.shown'), 'true');
+  // More chats than fit: the wheel moves the list.
+  vm.run('for i = 3, 9 do WoWAI.NewChat("Chat " .. i) end');
+  const shown = vm.num('(function() local n = 0 for _, r in ipairs(STUB.frames) do if r.del and r.stop and r.shown then n = n + 1 end end return n end)()');
+  assert.ok(shown < 9, 'only as many rows as the panel has room for: ' + shown);
+  const top = vm.evaluate('ROWS[1].chatId');
+  vm.run('for _, f in ipairs(STUB.frames) do if f.scripts.OnMouseWheel and f.children and f ~= WoWAIScroll then PANEL = f end end; PANEL.scripts.OnMouseWheel(PANEL, -1)');
+  assert.notEqual(vm.evaluate('ROWS[1].chatId'), top, 'scrolled down by one');
 });
 
 test('the gear opens a settings panel: sliders and switches change the settings they show', () => {
@@ -1260,7 +1265,7 @@ test('the gear opens a settings panel: sliders and switches change the settings 
   login(vm);
   vm.run('WoWAI.Toggle(true)');
   assert.equal(vm.evaluate('WoWAISettings.shown'), 'false');
-  vm.run('for _, f in ipairs(STUB.frames) do if f.scripts.OnClick and f.parent == WoWAIFrame and f.width == 18 then GEAR = f end end; GEAR.scripts.OnClick(GEAR)');
+  vm.run('WoWAI.ToggleSettings()');
   assert.equal(vm.evaluate('WoWAISettings.shown'), 'true');
   // Opacity applies as the slider moves; the window size waits for the mouse to let go.
   vm.run('local sl = WoWAISettings.opacity; sl.scripts.OnValueChanged(sl, 0.6)');
@@ -1277,10 +1282,11 @@ test('the gear opens a settings panel: sliders and switches change the settings 
   assert.equal(vm.evaluate('WoWAIDB.settings.combatHide'), 'false');
   vm.run('local c = WoWAISettings.checks.markdown; c.scripts.OnClick(c)');
   assert.equal(vm.evaluate('WoWAIDB.settings.markdown'), 'false');
-  // The game-chat button steps through the echo modes.
+  // What the game chat shows: all four choices are there to pick from.
   assert.equal(vm.evaluate('WoWAIDB.settings.echo'), 'summary');
-  vm.run('WoWAISettings.echo.scripts.OnClick(WoWAISettings.echo)');
-  assert.equal(vm.evaluate('WoWAIDB.settings.echo'), 'full');
+  assert.deepEqual(['summary', 'full', 'short', 'off'].map(m => vm.evaluate(`WoWAISettings.echo.${m} ~= nil`)), ['true', 'true', 'true', 'true']);
+  vm.run('WoWAISettings.echo.short.scripts.OnClick(WoWAISettings.echo.short)');
+  assert.equal(vm.evaluate('WoWAIDB.settings.echo'), 'short');
   vm.run('WoWAI.ToggleSettings()');
   assert.equal(vm.evaluate('WoWAISettings.shown'), 'false');
 });

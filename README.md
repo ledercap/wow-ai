@@ -7,7 +7,7 @@
 Chat with your local coding agents from inside **World of Warcraft: Forever**: [Claude Code](https://claude.com/claude-code), [OpenAI Codex](https://developers.openai.com/codex), [xAI's Grok Build](https://docs.x.ai/build/overview), Google's Antigravity CLI and Hermes Agent. Send a task, go back to questing, get pinged in-game when the answer lands. No alt-tabbing, no `/reload` per message.
 
 - Multiple chats, each its own persistent agent session (like separate terminals), running in parallel. Each chat picks its agent, model, effort and folder, from chips above the input box
-- An agents board: every chat's status, model, running time and last action in one list, with **Open** and **Stop**; click a row and type to send to that agent
+- The chat list is the agents view: every chat's row shows its status, running time and last action, with **Stop** on the ones at work
 - A real **Stop** that ends the agent's run on your PC, not just the wait
 - A window in your faction's colours (Horde red, Alliance blue) on Blizzard's own dialog frame, with a settings panel for opacity, size and text size
 - Live progress while the agent works: action count, elapsed time, the files it's editing and commands it's running
@@ -136,10 +136,10 @@ In game: `/wow-ai` opens the window. Until the bridge has answered, a **Connect*
 
 The window, from the top:
 
-- **Header.** Your faction's crest, the chat's name and folder, the bridge light and a status line. The gear opens **Settings** (sliders for background opacity, window size and text size; switches for markdown, collapsing in combat, stepping aside for NPC panels, sending your character's context and the long chat box; what the game chat shows of each reply). The button next to it minimizes to the small bar.
-- **Chat list** (left). One row per chat with a status dot: grey idle, yellow working, blue queued, green new reply, red error. Hover a row for what it runs on, its folder and its last action.
+- **Header.** Your faction's crest, the chat's name and folder, the bridge light and a status line. The gear opens **Settings** (sliders for background opacity, window size and text size; switches for markdown, collapsing in combat, stepping aside for NPC panels, sending your character's context and the long chat box; a pick list for what the game chat shows of each reply). The button next to it minimizes to the small bar.
+- **Chat list** (left). One row per chat, two lines: a status dot (grey idle, yellow working, blue queued, green new reply, red error), the name and what the chat is doing with its running time, then the agent's last action while it works or what answers there (agent, model, effort, folder) when idle. **Stop** sits on the rows at work; the trash can appears under the mouse. The foot of the list says how many are working and the bridge's limit; the mouse wheel scrolls a long list.
 - **Transcript.** Your messages sit to the right; replies are labelled with the agent, model and effort that wrote them. Click a message to copy it.
-- **Chips** (above the input box). **Agent**, **Model**, **Effort** and **Folder** for this chat: click one to change it. A value the chat chose itself is gold; one it takes from the bridge is plain. **Agents** switches the transcript for the agents board and back.
+- **Chips** (above the input box). **Agent**, **Model**, **Effort** and **Folder** for this chat: click one to change it. A value the chat chose itself is gold; one it takes from the bridge is plain.
 - **Input box.** Enter sends, Shift+Enter is a new line, Up recalls what you sent. **Stop** appears under it while the agent works and ends the run on the bridge.
 
 Right-clicking a chat in the left panel opens a small menu with **Rename...**, **Folder...** and **Agent...** (right-click again to close it); the trash can on the row deletes the chat after an OK/Cancel confirm. **Folder...** sets the folder this chat's agent works in (same as `/wow-ai cd` below), **Agent...** which agent answers it (same as `/wow-ai agent`); each chat keeps its own, so you can have chats on different projects, with different agents, side by side.
@@ -161,7 +161,6 @@ Right-clicking a chat in the left panel opens a small menu with **Rename...**, *
 | `/wow-ai bind <key>` | hotkey: checks for a reply while waiting, otherwise toggles the window |
 | `/wow-ai model [name]` | the model this chat runs on (`fable`, `opus`, `sonnet`... or a full id); no name shows it, `default` goes back to the bridge's. The **Model** chip above the input box does the same |
 | `/wow-ai effort [low\|medium\|high\|xhigh\|max]` | how hard the agent thinks; `default` goes back to the bridge's. The **Effort** chip does the same |
-| `/wow-ai board` | the agents board: every chat's status, model, running time and last action, with Open and Stop; click a row and type to send to that agent |
 | `/wow-ai stop` | stop this chat's agent run on the bridge (`/wow-ai cancel` is the same, and so is the Stop button) |
 | `/wow-ai resend` | show the strip again if the bridge missed it |
 | `/wow-ai reload` | reload the UI now (also frees the slot pool) |
