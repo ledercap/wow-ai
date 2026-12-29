@@ -21,6 +21,9 @@ This is Hadrian Maarlowe's fork. Versions carry the upstream release they includ
 - The chat list doubles as the agents view: each chat's row shows a status dot, what the chat is doing and for how long, the agent's last action while it works (or what answers there when idle) and a **Stop** button; the foot of the list says how many are working against the bridge's limit, and the mouse wheel scrolls a long list.
 - The bridge restarts itself when `bridge.js`, `agents.js`, `protocol.js` or `config.json` changes and no agent is running or queued (`selfRestart: false` turns it off). A changed file that does not parse is left alone, so a broken edit cannot take a working bridge down. `supervisor.js` restarts at once on that exit code.
 - A settings panel behind the gear in the window's corner: sliders for background opacity (now from glass to solid), window size and text size, switches for markdown, collapsing in combat, stepping aside for NPC panels, the game context and the long chat box, and a pick list for what the game chat shows of each reply. The gear and the minimize button are the same size, centred in the header with even margins.
+- An **About** panel behind the **i** beside the gear: who made this, and the other addons by the same author with an address to copy for each.
+- Click the faction crest in the header to wear the other faction's colours. It starts on the character's side; the About panel keeps the author's.
+- An empty chat offers starters (what next, review my gear, make a macro, make gold, build an addon). A click writes the opening line into the input box and sends nothing.
 - `tests/live_bridge_test.js` runs the real bridge against a fake agent: queueing, Stop, model/effort on the command line and the self-restart.
 
 ### Changed
@@ -31,6 +34,9 @@ This is Hadrian Maarlowe's fork. Versions carry the upstream release they includ
 ### Fixed
 
 - With `maxParallel` agents running, one more message was never acknowledged: the game kept showing the strip and handed the message back after about two minutes. Queued messages are now acknowledged and reported as `queued`, in the status line, the chat's dot and the board.
+- The settings panel is solid whatever the window's opacity; chat text no longer reads through it.
+- A chat row's trash can leaves with the mouse instead of staying on every row it passed over.
+- The second line of an idle chat row fits: folder first, then model and effort.
 - Acknowledgement files were never emptied again, so after 200 messages the game could take a stale one for its own. The bridge now empties the ones just ahead of each acknowledgement.
 
 ## [0.5.0] - 2026-11-04
