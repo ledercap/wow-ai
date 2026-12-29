@@ -26,8 +26,9 @@ Nothing here injects code, reads game memory, or generates input. The addon uses
 
 WoW addons are sandboxed: no network, no file reads at runtime. Two doors remain. **Out:** the addon draws your message as a strip of colored 4-pixel squares in the top-left corner of the screen; the bridge screen-captures that corner four times a second, decodes it, and runs the chat's agent headless in the chat's folder. **In:** a load-on-demand addon reads its files from disk at the moment it is loaded, so the bridge writes the reply into a pool of 200 pre-made slot addons and the game loads a fresh one from a timer. Cheap "is it ready yet" checks ride on a third trick: an empty `.wav` won't play and a valid one will. Map layers travel the same way: the agent's tools hand them to the bridge, which keeps them versioned and ships them inside the slot files. Details in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/MAP.md](docs/MAP.md).
 
-## Curseforge
-Official curseforge addon page: https://www.curseforge.com/wow/addons/ai-agents-chat
+## About this fork
+
+This is Hadrian Maarlowe's fork of [wow-ai by chelinho139](https://github.com/chelinho139/wow-ai) (MIT), built for our own use and shared with the guild. It keeps the original's transport and takes its fixes (through 0.6.1: signals that work on Forever, map pins over OpenMap, the context and UTF-8 fixes), but has its own window: faction colours, per-chat model and effort, a real Stop, the agents board and a settings panel. The original's CurseForge page (https://www.curseforge.com/wow/addons/ai-agents-chat) installs the original, not this fork: install this one from this repository as described below.
 
 ## Agents
 
@@ -62,7 +63,7 @@ The bridge drives whichever of these you have installed; each chat can use a dif
 Step-by-step for a fresh machine, with troubleshooting: [docs/INSTALL-WINDOWS.md](docs/INSTALL-WINDOWS.md). The short version:
 
 ```powershell
-git clone https://github.com/chelinho139/wow-ai
+git clone https://github.com/ledercap/wow-ai
 cd wow-ai
 node setup.js --project "C:\path\to\the\project\you\want\to\work\on"
 ```
@@ -83,7 +84,7 @@ It restarts itself if it ever crashes. Ctrl+C (or closing the window) stops it. 
 Details and capture troubleshooting: [docs/INSTALL-LINUX.md](docs/INSTALL-LINUX.md). The short version:
 
 ```bash
-git clone https://github.com/chelinho139/wow-ai
+git clone https://github.com/ledercap/wow-ai
 cd wow-ai
 node setup.js --project ~/path/to/the/project   # finds the client in $WINEPREFIX, ~/.wine...; or pass --wow "<client folder>"
 npm start

@@ -1378,3 +1378,15 @@ test('sound channel: a reply signal is followed, and a file already used this se
   vm.run(`STUB.sounds["${SND('sig/' + String(((second - 1) % 200) + 1).padStart(3, '0') + '.wav')}"] = true; STUB.now = STUB.now + 1; STUB.Tick()`);
   assert.equal(vm.num('STUB.loads'), 1, 'the signal loaded a slot');
 });
+
+test('settings name who made this; a chat row shows its trash can only under the mouse', () => {
+  const vm = newVM();
+  login(vm);
+  vm.run('WoWAI.Toggle(true); WoWAI.ToggleSettings(true)');
+  assert.ok(vm.evaluate('WoWAISettings.credit.text').includes('Hadrian Maarlowe'));
+  assert.ok(vm.evaluate('WoWAISettings.credit.text').includes('chelinho139'), 'the original author stays credited');
+  vm.run('for _, f in ipairs(STUB.frames) do if f.del and f.chatId == WoWAIDB.chats[1].id then ROW = f end end');
+  assert.equal(vm.evaluate('ROW.del.shown'), 'false');
+  vm.run('ROW.scripts.OnEnter(ROW)');
+  assert.equal(vm.evaluate('ROW.del.shown'), 'true');
+});

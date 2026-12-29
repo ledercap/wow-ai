@@ -3528,7 +3528,7 @@ local function BuildUI()
 	-- Left panel: chat list
 	local panel = CreateFrame("Frame", nil, f, "BackdropTemplate")
 	panel:SetPoint("TOPLEFT", f, "TOPLEFT", 20, -66)
-	panel:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 20, 60)
+	panel:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 20, 48)
 	panel:SetWidth(PANEL_W)
 	Skin(panel, "well", 0.45, "edge", 14)
 
@@ -3633,7 +3633,9 @@ local function BuildUI()
 		b.del:SetScript("OnLeave", function(self)
 			self:SetAlpha(0.6)
 			GameTooltip:Hide()
+			if MouseIsOver and not MouseIsOver(b) then self:Hide() end
 		end)
+		b.del:Hide() -- shown while the mouse is on the row (see OnEnter below)
 
 		-- Status dot: grey idle, yellow working, blue queued, green new reply, red error.
 		b.dot = b:CreateTexture(nil, "ARTWORK")
@@ -3659,8 +3661,14 @@ local function BuildUI()
 			end
 		end)
 		-- Hovering a row says what that chat is doing.
-		b:SetScript("OnEnter", function(self) WoWAI.ChatTooltip(self, self.chatId) end)
-		b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+		b:SetScript("OnEnter", function(self)
+			self.del:Show()
+			WoWAI.ChatTooltip(self, self.chatId)
+		end)
+		b:SetScript("OnLeave", function(self)
+			GameTooltip:Hide()
+			if MouseIsOver and not MouseIsOver(self.del) then self.del:Hide() end
+		end)
 		b:SetScript("OnDoubleClick", function(self)
 			WoWAI.SwitchChat(self.chatId)
 			WoWAI.RenamePrompt(self.chatId)
@@ -3672,7 +3680,7 @@ local function BuildUI()
 	-- Transcript: a scrolling stack of message bubbles
 	local scroll = CreateFrame("ScrollFrame", "WoWAIScroll", f, "UIPanelScrollFrameTemplate")
 	scroll:SetPoint("TOPLEFT", panel, "TOPRIGHT", 8, 0)
-	scroll:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -40, 144)
+	scroll:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -40, 132)
 	-- The crest again, large and faint, behind the conversation.
 	local mark = f:CreateTexture(nil, "BORDER")
 	mark:SetSize(230, 230)
@@ -3701,7 +3709,7 @@ local function BuildUI()
 	local SEND_W = 84
 	local inputBg = CreateFrame("Frame", nil, f, "BackdropTemplate")
 	inputBg:SetPoint("BOTTOMLEFT", panel, "BOTTOMRIGHT", 8, 0)
-	inputBg:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -22 - SEND_W - 6, 60)
+	inputBg:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -22 - SEND_W - 6, 48)
 	inputBg:SetHeight(54)
 	Skin(inputBg, "well", 0.55, "edge", 14)
 
@@ -3782,7 +3790,7 @@ local function BuildUI()
 	-- Reload is the fallback transport's button; it sits apart on the right and
 	-- only shows when a reload would do something (see UpdateStatus).
 	local refresh = MakeButton(f, "Reload", 70, function() SafeReload() end)
-	refresh:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -34, 32)
+	refresh:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -34, 20)
 	refresh:Hide()
 	ui.refresh = refresh
 
@@ -3793,7 +3801,7 @@ local function BuildUI()
 		if c then wipe(c.history) end
 		WoWAI.Render()
 	end)
-	clear:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 20, 32)
+	clear:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 20, 20)
 
 	local resend = MakeButton(f, "Resend", 70, WoWAI.Resend)
 	resend:SetPoint("LEFT", clear, "RIGHT", 6, 0)
@@ -3824,6 +3832,7 @@ local function BuildUI()
 	cwd:SetJustifyH("LEFT")
 	cwd:SetWordWrap(false)
 	ui.cwd = cwd
+	cwd:Hide() -- the chips above the input box say this now; the full folder is in each chat row's tooltip
 
 	-- Resize grip
 	local grip = CreateFrame("Button", nil, f)
@@ -4340,7 +4349,15 @@ function WoWAI.BuildSettings(f, gear)
 	end)
 	p.echo:SetPoint("TOPLEFT", p, "TOPLEFT", 16, -y)
 	refreshers[#refreshers + 1] = function() p.echo:SetText(ECHO_LABEL[s.echo] or (s.echo .. " characters")) end
-	y = y + 22 + 16
+	y = y + 22 + 12
+	local credit = p:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+	credit:SetPoint("TOPLEFT", p, "TOPLEFT", 16, -y)
+	credit:SetPoint("RIGHT", p, "RIGHT", -16, 0)
+	credit:SetJustifyH("LEFT")
+	credit:SetWordWrap(true)
+	credit:SetText("|cffffd100WoW AI|r by Hadrian Maarlowe\nbuilt on wow-ai by chelinho139")
+	p.credit = credit
+	y = y + 26 + 14
 	p:SetSize(W, y)
 end
 

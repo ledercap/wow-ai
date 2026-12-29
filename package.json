@@ -1,13 +1,13 @@
 {
   "name": "wow-ai",
-  "version": "0.5.0",
+  "version": "0.6.1-hm.1",
   "private": true,
   "description": "Chat with local coding agents (Claude Code, Codex, Grok Build, Antigravity, Hermes) from inside World of Warcraft: Forever, with no UI reloads. Pixel strip out, load-on-demand slots in.",
   "license": "MIT",
-  "author": "chelinho139",
+  "author": "Hadrian Maarlowe",
   "repository": {
     "type": "git",
-    "url": "https://github.com/chelinho139/wow-ai"
+    "url": "https://github.com/ledercap/wow-ai"
   },
   "keywords": [
     "world-of-warcraft",
@@ -37,5 +37,8 @@
   "devDependencies": {
     "fengari": "^0.1.4",
     "luaparse": "^0.3.1"
-  }
+  },
+  "contributors": [
+    "chelinho139 (the original wow-ai)"
+  ]
 }

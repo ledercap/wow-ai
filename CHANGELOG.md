@@ -4,6 +4,16 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+This is Hadrian Maarlowe's fork. Versions carry the upstream release they include fixes from (`0.6.1-hm.1` = upstream fixes through 0.6.1, first fork release); upstream's own 0.6.0 window, chat icons and settings panel are not part of it.
+
+### From upstream (wow-ai by chelinho139, 0.5.1 to 0.6.1)
+
+- The sound-file signals work on Forever: the bridge keeps every signal file on disk while the game is closed, moves them aside once it is up and writes one back to raise it (`bridge/signals.js`), so replies, acknowledgements, the live action count and the presence beat arrive at once instead of at the next scheduled slot check. Quit the game with the bridge running once, then start it again, for the files to be known to the client. `/wow-ai diag` says whether they are armed.
+- Map pins and routes show over OpenMap's seamless world map, and across zones on it.
+- Talents in the game context come from the Forever trait tree; no empty realm in the character line; the context cap is 1400 bytes, cut on whole lines and whole entries.
+- Claude gets the current game context with each message to a resumed session (level, zone and quest log used to stay as they were when the chat began).
+- Text in non-Latin scripts is no longer cut or capitalized through the middle of a letter.
+
 ### Added
 
 - Model and effort per chat. A row of chips above the input box shows the chat's **Agent**, **Model**, **Effort** and **Folder**; click one to change it (a value the chat chose itself is gold, one it takes from the bridge is plain). `/wow-ai model <name>` and `/wow-ai effort <low|medium|high|xhigh|max>` do the same. They ride on each message as `model=` / `effort=` flags and go over `agents.<id>.model` / `effort` in `config.json` for that run: Claude gets `--model` and `--effort`, Codex `-m` and `model_reasoning_effort`. A new chat starts with the settings of the chat you were in, and every reply is labelled with the agent, model and effort that wrote it (the model is the one Claude reports, not just the one asked for).
