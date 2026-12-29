@@ -2987,10 +2987,12 @@ function WoWAI.RenderChatList()
 			if c.pendingId then
 				sub = LastAction(c)
 			else
-				sub = ChatRunsOn(c)
 				local folder = FolderName(ChatFolder(c))
-				if folder ~= "" then sub = sub .. " · " .. folder end
+				sub = RunsOn(ChatModel(c), ChatEffort(c))
+				if sub == "" then sub = ChatAgentName(c) end
+				if folder ~= "" then sub = folder .. " · " .. sub end
 			end
+			btn.sub:SetPoint("RIGHT", btn, "RIGHT", c.pendingId and -48 or -26, 0)
 			btn.sub:SetText(Display(sub))
 			btn.stop:SetShown(c.pendingId ~= nil)
 			if c.pendingId then btn.del:Hide() end
@@ -3537,14 +3539,19 @@ local function BuildUI()
 		b.del:SetScript("OnLeave", function(self)
 			self:SetAlpha(0.6)
 			GameTooltip:Hide()
-			if MouseIsOver and not MouseIsOver(b) then self:Hide() end
+		end)
+		-- It leaves with the mouse. Checked each frame it is up, because the
+		-- enter and leave events of a row and its child button do not pair up
+		-- reliably (and MouseIsOver is not a function on every client).
+		b.del:SetScript("OnUpdate", function(self)
+			if not b:IsMouseOver() then self:Hide() end
 		end)
 		b.del:Hide() -- shown while the mouse is on an idle row (see OnEnter below)
 
 		-- Second line: the agent's last action while it works, else what the chat runs on.
 		b.sub = b:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
 		b.sub:SetPoint("BOTTOMLEFT", b, "BOTTOMLEFT", 19, 6)
-		b.sub:SetPoint("RIGHT", b, "RIGHT", -48, 0)
+		b.sub:SetPoint("RIGHT", b, "RIGHT", -26, 0)
 		b.sub:SetJustifyH("LEFT")
 		b.sub:SetWordWrap(false)
 
@@ -3566,7 +3573,6 @@ local function BuildUI()
 		end)
 		b:SetScript("OnLeave", function(self)
 			GameTooltip:Hide()
-			if MouseIsOver and not MouseIsOver(self.del) then self.del:Hide() end
 		end)
 		b:SetScript("OnDoubleClick", function(self)
 			WoWAI.SwitchChat(self.chatId)
@@ -4124,7 +4130,14 @@ function WoWAI.BuildSettings(f, gear)
 	local p = CreateFrame("Frame", "WoWAISettings", f, "BackdropTemplate")
 	p:SetFrameStrata("DIALOG")
 	p:SetPoint("TOPRIGHT", gear, "BOTTOMRIGHT", 30, -10)
-	Skin(p, "window", 0.97, "frame", 16)
+	Skin(p, "window", 1, "frame", 16)
+	p:SetToplevel(true)
+	p:SetFrameLevel((f:GetFrameLevel() or 0) + 60)
+	-- Solid whatever the window's own opacity: nothing behind it reads through.
+	local solid = p:CreateTexture(nil, "BACKGROUND", nil, -8)
+	solid:SetPoint("TOPLEFT", p, "TOPLEFT", 4, -4)
+	solid:SetPoint("BOTTOMRIGHT", p, "BOTTOMRIGHT", -4, 4)
+	solid:SetColorTexture(0.05, 0.035, 0.035, 1)
 	p:EnableMouse(true)
 	p:Hide()
 	ui.settings = p

@@ -1221,7 +1221,7 @@ test('the chat list is the agents view: each row shows what its chat is doing, w
   assert.equal(vm.evaluate('ROWS[1].key'), 'sending');
   assert.equal(vm.evaluate('ROWS[2].key'), 'idle');
   assert.equal(vm.evaluate('ROWS[1].label.text'), 'First task');
-  assert.equal(vm.evaluate('ROWS[2].sub.text'), 'Claude · fable · high', 'an idle row says what answers there');
+  assert.equal(vm.evaluate('ROWS[2].sub.text'), 'fable · high', 'an idle row says what it runs on (the agent is in the tooltip)');
   assert.equal(vm.evaluate('ROWS[2].state.text'), '', 'and nothing more');
   assert.equal(vm.evaluate('ROWS[1].stop.shown'), 'true');
   assert.equal(vm.evaluate('ROWS[2].stop.shown'), 'false', 'nothing to stop on an idle chat');
